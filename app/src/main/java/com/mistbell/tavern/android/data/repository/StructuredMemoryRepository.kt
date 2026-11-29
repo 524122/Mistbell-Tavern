@@ -394,6 +394,63 @@ class StructuredMemoryRepository(
         }
     }
 
+    /**
+     * 把已被取代或失效的记忆恢复成有效。摘要向量按重要性阈值重新同步。
+     * 「它记得」面板的恢复入口。
+     */
+    suspend fun restoreMemory(
+        id: Long,
+        ownerId: String,
+        sessionId: String,
+    ) {
+        awaitResetGate()
+        val followUps =
+            withContext(Dispatchers.IO) {
+                SessionMutationLocks.withSessionLock(requireLockableSessionId(sessionId)) {
+                    restoreMemoryLocked(id, ownerId, sessionId)
+                }
+            }
+        runVectorFollowUps(followUps)
+    }
+
+    internal suspend fun restoreMemoryLocked(
+        id: Long,
+        ownerId: String,
+        sessionId: String,
+    ): List<VectorFollowUp> {
+        awaitResetGate()
+        return db.withTransaction {
+            val existing = memoryDao.getById(id) ?: return@withTransaction emptyList()
+            check(existing.ownerId == ownerId && existing.sessionId == sessionId) {
+                "记忆 $id 归属 (${existing.ownerId}, ${existing.sessionId}) 与声明的 ($ownerId, $sessionId) 不一致，拒绝恢复"
+            }
+            if (existing.status == MemoryStatus.ACTIVE) return@withTransaction emptyList()
+            memoryDao.update(
+                existing.copy(
+                    status = MemoryStatus.ACTIVE,
+                    supersededBy = 0,
+                    updatedAt = Instant.now().toString(),
+                ),
+            )
+            memoryDao.ensureVectorRevision(id)
+            val written = requireNotNull(memoryDao.getById(id))
+            val writtenMemory = written.toDomain()
+            val operationId = outboxScheduler.enqueueSummary(written)
+            if (writtenMemory.shouldSyncToVector()) {
+                listOf(VectorFollowUp.Sync(writtenMemory, written.vectorRevision, operationId))
+            } else {
+                listOf(
+                    VectorFollowUp.DeleteCopy(
+                        memoryId = written.id,
+                        revisionAtCommit = written.vectorRevision,
+                        lockSessionId = sessionId,
+                        operationId = operationId,
+                    ),
+                )
+            }
+        }
+    }
+
     // 更新记忆（公开入口：自行取会话锁；向量同步/清理移到锁外）
     suspend fun updateMemory(memory: StructuredMemory) {
         awaitResetGate()

@@ -36,8 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.MemoryType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactSource
+import com.mistbell.tavern.android.data.memory.SessionMemoryPanel
 
 /** 忘记确认框里预览记忆正文的截断长度（只示意，不是数据操作） */
 private const val FORGET_PREVIEW_CHARS = 40
@@ -49,16 +52,25 @@ data class RecalledMessageLine(
 )
 
 /**
- * 注入明细弹层数据（「记得 N 件」点开）。
+ * 「它记得」面板数据（P2 标记升级为 P4 四栏）。
  *
- * 由 ChatViewModel 在打开时按 id 回库取正文：已被删除（忘掉）的记忆不再出现；
- * 编辑/忘记后即时刷新这份快照。
+ * 由 ChatViewModel 在打开时按 id 回库取正文，并带上本会话全部有效 / 失效条目。
  */
 data class InjectedMemoriesDetail(
     val messageId: String,
     val memories: List<StructuredMemory>,
     val recallLines: List<RecalledMessageLine>,
-)
+    val otherActive: List<StructuredMemory> = emptyList(),
+    val inactive: List<StructuredMemory> = emptyList(),
+    val sourceFloors: Map<Long, Pair<String, Int>> = emptyMap(),
+    val sourceJumpIds: List<Long> = emptyList(),
+) {
+    fun hasContent(): Boolean =
+        memories.isNotEmpty() ||
+            recallLines.isNotEmpty() ||
+            otherActive.isNotEmpty() ||
+            inactive.isNotEmpty()
+}
 
 data class InjectedMemoriesSheetCallbacks(
     val onDismiss: () -> Unit,
@@ -68,6 +80,8 @@ data class InjectedMemoriesSheetCallbacks(
     val onForgetMemory: (StructuredMemory) -> Unit,
     /** 进入记忆管理（Routes.memoryList(sessionId, characterId)，导航由宿主层接线） */
     val onOpenMemoryManagement: () -> Unit,
+    val onJumpToSource: (messageId: String) -> Unit = {},
+    val onRestoreMemory: (StructuredMemory) -> Unit = {},
 )
 
 /**
@@ -93,6 +107,8 @@ fun InjectedMemoriesSheet(
             onEditClick = { editingMemory = it },
             onForgetClick = { forgettingMemory = it },
             onOpenMemoryManagement = callbacks.onOpenMemoryManagement,
+            onJumpToSource = callbacks.onJumpToSource,
+            onRestoreMemory = callbacks.onRestoreMemory,
         )
     }
     editingMemory?.let { memory ->
@@ -123,9 +139,17 @@ private fun InjectedMemoriesSheetContent(
     onEditClick: (StructuredMemory) -> Unit,
     onForgetClick: (StructuredMemory) -> Unit,
     onOpenMemoryManagement: () -> Unit,
+    onJumpToSource: (String) -> Unit,
+    onRestoreMemory: (StructuredMemory) -> Unit,
 ) {
     val memories = detail?.memories.orEmpty()
     val recallLines = detail?.recallLines.orEmpty()
+    val otherActive = detail?.otherActive.orEmpty()
+    val inactive = detail?.inactive.orEmpty()
+    val sourceFloors = detail?.sourceFloors.orEmpty()
+    val sourceJumpIds = detail?.sourceJumpIds.orEmpty()
+    val byId =
+        (memories + otherActive + inactive).associateBy { it.id }
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
@@ -134,7 +158,7 @@ private fun InjectedMemoriesSheetContent(
         item(key = "header") {
             SheetHeader()
         }
-        if (detail == null || (memories.isEmpty() && recallLines.isEmpty())) {
+        if (detail == null || !detail.hasContent()) {
             item(key = "empty") {
                 Text(
                     text = "没有可显示的记忆",
@@ -144,8 +168,50 @@ private fun InjectedMemoriesSheetContent(
                 )
             }
         }
-        injectedMemoriesSection(memories, onEditClick, onForgetClick)
+        panelSection(
+            headerKey = "used-header",
+            title = "本轮用到",
+            memories = memories,
+            sourceFloors = sourceFloors,
+            rowPrefix = "used",
+            showForget = true,
+            onEditClick = onEditClick,
+            onForgetClick = onForgetClick,
+            onJumpToSource = onJumpToSource,
+            onRestoreMemory = onRestoreMemory,
+        )
         recalledLinesSection(recallLines)
+        panelSection(
+            headerKey = "active-header",
+            title = "全部有效",
+            memories = otherActive,
+            sourceFloors = sourceFloors,
+            rowPrefix = "active",
+            showForget = true,
+            onEditClick = onEditClick,
+            onForgetClick = onForgetClick,
+            onJumpToSource = onJumpToSource,
+            onRestoreMemory = onRestoreMemory,
+        )
+        panelSection(
+            headerKey = "inactive-header",
+            title = "已被取代与失效",
+            memories = inactive,
+            sourceFloors = sourceFloors,
+            rowPrefix = "inactive",
+            showForget = false,
+            onEditClick = onEditClick,
+            onForgetClick = onForgetClick,
+            onJumpToSource = onJumpToSource,
+            onRestoreMemory = onRestoreMemory,
+        )
+        sourceJumpSection(
+            ids = sourceJumpIds,
+            byId = byId,
+            sourceFloors = sourceFloors,
+            onJumpToSource = onJumpToSource,
+            onEditClick = onEditClick,
+        )
         item(key = "manage") {
             Button(
                 onClick = onOpenMemoryManagement,
@@ -163,29 +229,75 @@ private fun InjectedMemoriesSheetContent(
     }
 }
 
-/** 「记住的事」分组：标题 + 每条结构化记忆（编辑/忘记入口） */
-private fun LazyListScope.injectedMemoriesSection(
+@Suppress("LongParameterList")
+private fun LazyListScope.panelSection(
+    headerKey: String,
+    title: String,
     memories: List<StructuredMemory>,
+    sourceFloors: Map<Long, Pair<String, Int>>,
+    rowPrefix: String,
+    showForget: Boolean,
     onEditClick: (StructuredMemory) -> Unit,
     onForgetClick: (StructuredMemory) -> Unit,
+    onJumpToSource: (String) -> Unit,
+    onRestoreMemory: (StructuredMemory) -> Unit,
 ) {
     if (memories.isEmpty()) return
-    item(key = "structured-header") {
+    item(key = headerKey) {
         Text(
-            text = "记住的事",
+            text = title,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
     }
     items(
         items = memories,
-        key = { "memory-${it.id}" },
+        key = { "$rowPrefix-${it.id}" },
         contentType = { "memory-row" },
     ) { memory ->
+        val source = sourceFloors[memory.id]
         InjectedMemoryRow(
             memory = memory,
+            floorLabel = FactSource.floorLabel(source?.second),
+            onJump = source?.let { { onJumpToSource(it.first) } },
             onEdit = { onEditClick(memory) },
-            onForget = { onForgetClick(memory) },
+            onForget = if (showForget) ({ onForgetClick(memory) }) else null,
+            onRestore =
+                if (memory.status == MemoryStatus.SUPERSEDED || memory.status == MemoryStatus.INVALID) {
+                    { onRestoreMemory(memory) }
+                } else {
+                    null
+                },
+        )
+    }
+}
+
+private fun LazyListScope.sourceJumpSection(
+    ids: List<Long>,
+    byId: Map<Long, StructuredMemory>,
+    sourceFloors: Map<Long, Pair<String, Int>>,
+    onJumpToSource: (String) -> Unit,
+    onEditClick: (StructuredMemory) -> Unit,
+) {
+    val rows = ids.mapNotNull { id -> byId[id]?.let { memory -> memory to sourceFloors[id] } }
+    if (rows.isEmpty()) return
+    item(key = "source-header") {
+        Text(
+            text = "来源跳转与纠正",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    items(
+        items = rows,
+        key = { "source-${it.first.id}" },
+        contentType = { "source-row" },
+    ) { (memory, source) ->
+        SourceJumpRow(
+            memory = memory,
+            floorLabel = FactSource.floorLabel(source?.second) ?: "来源已不在",
+            onJump = source?.let { { onJumpToSource(it.first) } },
+            onCorrect = { onEditClick(memory) },
         )
     }
 }
@@ -213,12 +325,12 @@ private fun LazyListScope.recalledLinesSection(recallLines: List<RecalledMessage
 private fun SheetHeader() {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "本轮注入的记忆",
+            text = "它记得",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "这些内容随本轮提示词发给了 AI；改动立即生效，忘记后下一轮不再注入",
+            text = "本轮用到的、仍有效的、已经过时的都可以在这里改、恢复或跳回原楼",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp),
@@ -226,12 +338,14 @@ private fun SheetHeader() {
     }
 }
 
-/** 「记住的事」单条：类型 + 重要度标签 + 正文，操作「编辑」「忘记」 */
 @Composable
 private fun InjectedMemoryRow(
     memory: StructuredMemory,
+    floorLabel: String?,
+    onJump: (() -> Unit)?,
     onEdit: () -> Unit,
-    onForget: () -> Unit,
+    onForget: (() -> Unit)?,
+    onRestore: (() -> Unit)?,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -246,20 +360,36 @@ private fun InjectedMemoryRow(
                 TypeLabel(memory.memoryType)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "重要度 ${memory.importance}",
+                    text = SessionMemoryPanel.statusLabel(memory.status),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 TextButton(onClick = onEdit) {
-                    Text("编辑", style = MaterialTheme.typography.labelMedium)
+                    Text("纠正", style = MaterialTheme.typography.labelMedium)
                 }
-                TextButton(onClick = onForget) {
-                    Text(
-                        "忘记",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                if (onForget != null) {
+                    TextButton(onClick = onForget) {
+                        Text(
+                            "忘记",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                if (onRestore != null) {
+                    TextButton(onClick = onRestore) {
+                        Text("恢复", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            if (floorLabel != null) {
+                TextButton(
+                    onClick = { onJump?.invoke() },
+                    enabled = onJump != null,
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(floorLabel, style = MaterialTheme.typography.labelSmall)
                 }
             }
             Text(
@@ -267,6 +397,46 @@ private fun InjectedMemoryRow(
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 2.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun SourceJumpRow(
+    memory: StructuredMemory,
+    floorLabel: String,
+    onJump: (() -> Unit)?,
+    onCorrect: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        colors =
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(floorLabel, style = MaterialTheme.typography.labelSmall)
+                Text(
+                    text = memory.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onJump != null) {
+                TextButton(onClick = onJump) {
+                    Text("跳转", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            TextButton(onClick = onCorrect) {
+                Text("纠正", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }

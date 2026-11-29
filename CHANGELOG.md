@@ -12,6 +12,7 @@
 ## [Unreleased]
 
 ### Added
+- P4「它记得」四栏面板：聊天里「记得 N 件」点开升级为会话记忆面板——本轮用到、全部有效、已被取代与失效、来源跳转与纠正。失效/被取代的条目可恢复。见 `docs/P4_IT_REMEMBERS.md`。
 - P4 默认开启与成本可见：新会话未指定时写入显式开会话记忆；开启处写明「每 3 轮用你的模型整理一次，消耗少量 token」。可单独指定更便宜的抽取配置与模型。升级前 `enable_long_term_memory = null` 的会话保持关闭，超过 60 楼提示一次。设置里「新会话默认开启会话记忆」关掉即一键暂停全部会话记忆，并丢掉已攒下的抽取批次。见 `docs/P4_SESSION_MEMORY_DEFAULT.md`。
 - P3 通用层去产品化：HTML 宿主层触摸穿透选择器与产品接口域名不再写死在通用层。扩展包清单新增 `htmlHostSelectors` / `htmlHostFullscreenSelectors`（缺省空表，存量包照常解析；非法选择器整包拒绝）。内置 `tavernhelper-compat` 升到 1.1.0，迁入原先写死的 `cx-` 选择器与两个 `network:<host>` 域，随包启停生效。`HtmlHostSelectorsProvider` 快照驱动壳文档拼装；网络白名单只认已启用扩展的授权域。设置里 HTML 界面开关文案与沙箱实际策略对齐。
 - 事实生命周期的第一刀（P4，见 `docs/P4_FACT_LIFECYCLE.md`）：`structured_memory` 升到 v40，增加 `status` / `fact_key` / `superseded_by` / `edit_locked`。抽取对同一主体、同一可变关系、取值不同的未锁定旧条作废，重述不新增，`told_user` / `has_item` / `promised` 等可多值关系并存，用户写过或改过的条目锁定。提示词与记忆列表只取 `active`。被作废的摘要向量改为删除。

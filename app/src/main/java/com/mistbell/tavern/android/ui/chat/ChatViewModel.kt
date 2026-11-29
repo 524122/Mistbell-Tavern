@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.mistbell.tavern.android.TavernApplication
 import com.mistbell.tavern.android.data.api.ApiConfigJson
 import com.mistbell.tavern.android.data.api.model.*
+import com.mistbell.tavern.android.data.memory.FactSource
+import com.mistbell.tavern.android.data.memory.SessionMemoryPanel
 import com.mistbell.tavern.android.data.network.NetworkMonitor
 import com.mistbell.tavern.android.data.prompt.PromptBuilder
 import com.mistbell.tavern.android.data.prompt.PromptBuilder.PromptTrace
@@ -860,6 +862,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 把已被取代或失效的记忆恢复成有效 */
+    fun restoreInjectedMemory(memoryId: Long) {
+        viewModelScope.launch {
+            try {
+                val memory = structuredMemoryRepo.getMemoryById(memoryId) ?: return@launch
+                val sessionId = memory.sessionId
+                if (sessionId.isNullOrBlank()) return@launch
+                structuredMemoryRepo.restoreMemory(memoryId, memory.ownerId, sessionId)
+                _toast.value = "已恢复"
+                refreshInjectedMemoriesSheet()
+            } catch (e: Exception) {
+                _toast.value = "恢复失败: ${e.message}"
+            }
+        }
+    }
+
     /** 忘记一条注入记忆：deleteMemory（归属按记忆自身声明）→ 从所有消息的清单移除 → 弹层刷新 */
     fun forgetInjectedMemory(memoryId: Long) {
         viewModelScope.launch {
@@ -877,10 +895,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 注入明细：结构化记忆按 id 回库取正文（已删的不出现）；召回行取历史消息正文 */
+    /** 注入明细：本轮清单 + 本会话全部有效/失效 + 可跳转来源楼 */
     private suspend fun loadInjectedMemoriesDetail(messageId: String): InjectedMemoriesDetail? {
         val injected = injectedMemoriesStore.state.value[messageId] ?: return null
-        val memories =
+        val used =
             injected.structuredMemoryIds
                 .mapNotNull { it.toLongOrNull() }
                 .mapNotNull { structuredMemoryRepo.getMemoryById(it) }
@@ -888,15 +906,41 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             injected.recallMessageIds
                 .mapNotNull { db.messageDao().getAnyById(it) }
                 .map { entity -> RecalledMessageLine(entity.id, entity.content) }
-        return InjectedMemoriesDetail(messageId, memories, recallLines)
+        val sessionId = _activeSessionId.value
+        val all =
+            if (sessionId.isBlank()) {
+                emptyList()
+            } else {
+                structuredMemoryRepo.getMemoriesByOwnerAndSession(ownerId, sessionId)
+            }
+        val ordered =
+            if (sessionId.isBlank()) {
+                emptyList()
+            } else {
+                structuredMemoryRepo.messageIdsInDisplayOrder(ownerId, sessionId)
+            }
+        val sourceFloors =
+            all.mapNotNull { memory ->
+                val hit = FactSource.sourceFloor(memory.relatedMessageIds, ordered) ?: return@mapNotNull null
+                memory.id to hit
+            }.toMap()
+        val sections = SessionMemoryPanel.partition(all, used, sourceFloors.keys)
+        return InjectedMemoriesDetail(
+            messageId = messageId,
+            memories = used,
+            recallLines = recallLines,
+            otherActive = sections.otherActive,
+            inactive = sections.inactive,
+            sourceFloors = sourceFloors,
+            sourceJumpIds = sections.sourceJumpIds,
+        )
     }
 
-    /** 编辑/忘记后的即时刷新：条目没了（全部被忘光且无召回行）就顺势关掉弹层 */
+    /** 编辑/忘记/恢复后即时刷新；四栏都空了才关弹层 */
     private suspend fun refreshInjectedMemoriesSheet() {
         val messageId = _injectedMemoriesDetail.value?.messageId ?: return
         val fresh = loadInjectedMemoriesDetail(messageId)
-        _injectedMemoriesDetail.value =
-            fresh?.takeIf { it.memories.isNotEmpty() || it.recallLines.isNotEmpty() }
+        _injectedMemoriesDetail.value = fresh?.takeIf { it.hasContent() }
     }
 
     // 主题包状态：应用链为 会话 → 角色 → 全局（ThemeSupport 内逐层回落）

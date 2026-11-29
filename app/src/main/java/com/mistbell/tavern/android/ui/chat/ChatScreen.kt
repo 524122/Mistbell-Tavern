@@ -1136,6 +1136,11 @@ fun ChatScreen(
                         viewModel.dismissInjectedMemoriesSheet()
                         onNavigateToMemoryManagement()
                     },
+                    onJumpToSource = { messageId ->
+                        viewModel.dismissInjectedMemoriesSheet()
+                        viewModel.requestFocusMessage(messageId)
+                    },
+                    onRestoreMemory = { memory -> viewModel.restoreInjectedMemory(memory.id) },
                 ),
         )
     }
