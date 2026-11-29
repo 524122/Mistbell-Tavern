@@ -29,10 +29,12 @@ import com.mistbell.tavern.android.ui.chat.ChatViewModel
 import com.mistbell.tavern.android.ui.settings.SettingsViewModel
 import com.mistbell.tavern.android.ui.themepack.ThemeManagerScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 object Routes {
+    const val FOCUS_MESSAGE_ID = "focusMessageId"
     const val MAIN = "main"
     const val ONBOARDING = "onboarding"
     const val IMPORT = "import"
@@ -376,6 +378,17 @@ fun AppNavigation(chatViewModel: ChatViewModel? = null) {
                     }
                 }
 
+                LaunchedEffect(chatVm, backStackEntry) {
+                    backStackEntry.savedStateHandle
+                        .getStateFlow(Routes.FOCUS_MESSAGE_ID, "")
+                        .collect { id ->
+                            if (id.isNotBlank()) {
+                                chatVm.requestFocusMessage(id)
+                                backStackEntry.savedStateHandle[Routes.FOCUS_MESSAGE_ID] = ""
+                            }
+                        }
+                }
+
                 ChatScreen(
                     viewModel = chatVm,
                     onMenuClick = { navController.popBackStack() },
@@ -546,6 +559,18 @@ fun AppNavigation(chatViewModel: ChatViewModel? = null) {
                     characterId = characterId,
                     sessionId = sessionId,
                     onBack = { navController.popBackStack() },
+                    onJumpToSource = { messageId ->
+                        if (!sessionId.isNullOrBlank() && !characterId.isNullOrBlank()) {
+                            val chatRoute = Routes.chat(sessionId, characterId)
+                            val landedOnChat = navController.popBackStack(chatRoute, inclusive = false)
+                            if (!landedOnChat) {
+                                navController.navigate(chatRoute)
+                            }
+                            navController.currentBackStackEntry
+                                ?.savedStateHandle
+                                ?.set(Routes.FOCUS_MESSAGE_ID, messageId)
+                        }
+                    },
                 )
             }
 

@@ -1,5 +1,6 @@
 package com.mistbell.tavern.android.data.repository
 
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.entity.MessageEntity
 import com.mistbell.tavern.android.data.local.entity.StructuredMemoryEntity
@@ -14,7 +15,7 @@ object VectorSyncSource {
     fun messageContentType(role: String): String = if (role == "user") "user_message" else "ai_message"
 
     fun summaryOperation(memory: StructuredMemoryEntity): String =
-        if (memory.importance >= SUMMARY_IMPORTANCE_THRESHOLD) {
+        if (memory.importance >= SUMMARY_IMPORTANCE_THRESHOLD && memory.status == MemoryStatus.ACTIVE) {
             VectorSyncOutboxEntity.UPSERT
         } else {
             VectorSyncOutboxEntity.DELETE

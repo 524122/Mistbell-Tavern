@@ -14,7 +14,7 @@ internal val VECTOR_SYNC_TRIGGER_SQL: List<String> =
             SELECT
                 'summary', NEW.owner_id, COALESCE(NEW.session_id, ''), CAST(NEW.id AS TEXT),
                 'structured_memory_' || NEW.id,
-                CASE WHEN NEW.importance >= 7 THEN 'UPSERT' ELSE 'DELETE' END,
+                CASE WHEN NEW.importance >= 7 AND NEW.status = 'active' THEN 'UPSERT' ELSE 'DELETE' END,
                 vector_revision, 'summary', 0, 0, NULL, CAST(strftime('%s', 'now') AS INTEGER) * 1000
             FROM structured_memory WHERE id = NEW.id;
         END
@@ -33,7 +33,7 @@ internal val VECTOR_SYNC_TRIGGER_SQL: List<String> =
             SELECT
                 'summary', NEW.owner_id, COALESCE(NEW.session_id, ''), CAST(NEW.id AS TEXT),
                 'structured_memory_' || NEW.id,
-                CASE WHEN NEW.importance >= 7 THEN 'UPSERT' ELSE 'DELETE' END,
+                CASE WHEN NEW.importance >= 7 AND NEW.status = 'active' THEN 'UPSERT' ELSE 'DELETE' END,
                 vector_revision, 'summary', 0, 0, NULL, CAST(strftime('%s', 'now') AS INTEGER) * 1000
             FROM structured_memory WHERE id = NEW.id;
         END

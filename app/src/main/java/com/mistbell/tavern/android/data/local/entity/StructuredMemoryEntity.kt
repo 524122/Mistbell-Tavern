@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -19,6 +20,7 @@ import kotlinx.serialization.json.Json
         Index(value = ["created_at"]),
         Index(value = ["owner_id", "importance", "created_at"]),
         Index(value = ["owner_id", "session_id", "created_at"]),
+        Index(value = ["owner_id", "session_id", "status"]),
     ],
 )
 @Serializable
@@ -65,6 +67,14 @@ data class StructuredMemoryEntity(
     val sourceType: String = "manual",
     @ColumnInfo(name = "vector_revision", defaultValue = "")
     val vectorRevision: String = "",
+    @ColumnInfo(name = "status", defaultValue = "active")
+    val status: String = MemoryStatus.ACTIVE,
+    @ColumnInfo(name = "fact_key", defaultValue = "")
+    val factKey: String = "",
+    @ColumnInfo(name = "superseded_by", defaultValue = "0")
+    val supersededBy: Long = 0,
+    @ColumnInfo(name = "edit_locked", defaultValue = "0")
+    val editLocked: Boolean = false,
 ) {
     fun toDomain(): StructuredMemory {
         return StructuredMemory(
@@ -85,6 +95,10 @@ data class StructuredMemoryEntity(
             accessCount = accessCount,
             relatedMessageIds = relatedMessageIds?.let { parseJsonArray(it) } ?: emptyList(),
             sourceType = sourceType,
+            status = status,
+            factKey = factKey,
+            supersededBy = supersededBy,
+            editLocked = editLocked,
         )
     }
 
@@ -134,6 +148,10 @@ data class StructuredMemoryEntity(
                         )
                     },
                 sourceType = memory.sourceType,
+                status = memory.status,
+                factKey = memory.factKey,
+                supersededBy = memory.supersededBy,
+                editLocked = memory.editLocked,
             )
         }
     }

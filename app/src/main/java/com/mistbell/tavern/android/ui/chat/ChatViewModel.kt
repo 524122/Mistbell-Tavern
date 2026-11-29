@@ -547,6 +547,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _navigationEvent.value = null
     }
 
+    private val _focusedMessageId = MutableStateFlow<String?>(null)
+    val focusedMessageId: StateFlow<String?> = _focusedMessageId.asStateFlow()
+
+    fun consumeFocusedMessage() {
+        _focusedMessageId.value = null
+    }
+
+    /** 加载窗口直到包含该消息，再交给聊天列表滚过去。找不到就保持现状。 */
+    fun requestFocusMessage(messageId: String) {
+        if (messageId.isBlank()) return
+        viewModelScope.launch {
+            var guard = 0
+            while (_messages.value.none { it.id == messageId } && _hasMoreOlder.value && guard < 40) {
+                if (!loadOlderPageOnce()) break
+                guard++
+            }
+            if (_messages.value.any { it.id == messageId }) {
+                _focusedMessageId.value = messageId
+            }
+        }
+    }
+
     // 开场白选项（已过宏渲染，与消息正文同管线）：主角色 first_mes + 备用开场白
     // （alternate_greetings）。聊天界面在「会话仅剩开场白一条消息」时提供切换入口
     val greetingOptions: StateFlow<List<String>> =
@@ -1069,51 +1091,46 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // 取当前合并列表最旧一条的 createdAt + id，避免并列时间戳被 LIMIT 切开导致永久丢失。
     // 结果为空或不足一页时置 hasMoreOlder=false，避免到底后继续空查询。
     fun loadOlderMessages() {
-        if (_isLoadingOlder.value || !_hasMoreOlder.value) return
-        // 前置守卫合并为单次判定（角色未就绪/会话无效/列表为空都无法确定游标）：
-        // 提前 return 收敛到 2 个以内，满足 detekt ReturnCount，语义与逐个判空等价
+        loadOlderJob = viewModelScope.launch { loadOlderPageOnce() }
+    }
+
+    /** 加载更旧一页。返回是否真正拼进了消息。会话切换后丢弃结果。 */
+    private suspend fun loadOlderPageOnce(): Boolean {
+        if (_isLoadingOlder.value || !_hasMoreOlder.value) return false
         val char = _currentCharacter.value
         val sessionId = _activeSessionId.value
         val oldest = _messages.value.firstOrNull()
-        if (char == null || sessionId.isBlank() || oldest == null) return
-        // 复合游标：createdAt 相同时用 id（UUID 字符串，字典序稳定）决胜，与 getOlderBySession 的
-        // (created_at, id) 复合比较语义一致
+        if (char == null || sessionId.isBlank() || oldest == null) return false
+        val characterId = char.id
         val beforeCreatedAt = oldest.createdAt
         val beforeId = oldest.id
-        val characterId = char.id
-
-        // 修复1：Job 存字段，会话切换经 resetMessageWindowState 可取消；挂起返回后再校验
-        // 会话/角色未变，防止切换瞬间已过挂起点、旧结果污染新会话状态
-        loadOlderJob =
-            viewModelScope.launch {
-                _isLoadingOlder.value = true
-                try {
-                    val older =
-                        repo.loadOlderMessages(
-                            sessionId, ownerId, characterId, beforeCreatedAt, beforeId, MESSAGE_PAGE_SIZE,
-                        )
-                    // 挂起点之后二次校验：会话/角色已切换则丢弃结果（Job 取消的兜底防线）
-                    if (_activeSessionId.value != sessionId || _currentCharacter.value?.id != characterId) {
-                        return@launch
-                    }
-                    if (older.isEmpty()) {
-                        _hasMoreOlder.value = false
-                    } else {
-                        prependedOlder = (prependedOlder + older).sortedBy { it.createdAt }.distinctBy { it.id }
-                        _messages.value = mergeMessageWindow(prependedOlder, currentWindow)
-                        if (older.size < MESSAGE_PAGE_SIZE) {
-                            _hasMoreOlder.value = false
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    // 协程取消不是错误：直接上抛
-                    throw e
-                } catch (e: Exception) {
-                    android.util.Log.e("ChatViewModel", "加载更旧消息失败", e)
-                } finally {
-                    _isLoadingOlder.value = false
-                }
+        _isLoadingOlder.value = true
+        try {
+            val older =
+                repo.loadOlderMessages(
+                    sessionId, ownerId, characterId, beforeCreatedAt, beforeId, MESSAGE_PAGE_SIZE,
+                )
+            if (_activeSessionId.value != sessionId || _currentCharacter.value?.id != characterId) {
+                return false
             }
+            if (older.isEmpty()) {
+                _hasMoreOlder.value = false
+                return false
+            }
+            prependedOlder = (prependedOlder + older).sortedBy { it.createdAt }.distinctBy { it.id }
+            _messages.value = mergeMessageWindow(prependedOlder, currentWindow)
+            if (older.size < MESSAGE_PAGE_SIZE) {
+                _hasMoreOlder.value = false
+            }
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e("ChatViewModel", "加载更旧消息失败", e)
+            return false
+        } finally {
+            _isLoadingOlder.value = false
+        }
     }
 
     // 自动已读：先查会话未读数，>0 才写库（markAsRead 已限定 is_read = 0，

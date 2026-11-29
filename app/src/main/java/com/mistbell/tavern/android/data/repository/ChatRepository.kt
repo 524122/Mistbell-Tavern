@@ -2040,9 +2040,8 @@ class ChatRepository(private val context: Context) {
                             ownerId = batch.ownerId,
                             characterId = batch.characterId,
                             sessionId = batch.sessionId,
-                            // 归因只使用实际有效轮次的消息 id（整批共用归因的
-                            // 单条事实来源覆盖是已知限制，属后续优化，此处不假装已解决）
-                            messageIds = freshTurns.flatMap { it.messageIds }.distinct(),
+                            // 有 sourceTurn 的候选写入该轮消息；缺省仍回落为本批有效轮次
+                            turns = freshTurns.toDialogueTurns(),
                         )
                     android.util.Log.d(
                         "ChatRepository",

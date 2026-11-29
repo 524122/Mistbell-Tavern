@@ -129,10 +129,26 @@ object OracleOutputs {
         val entries = mutableListOf<OracleEntry>()
         session.facts.forEach { fact ->
             if (fact.statementFloor in batch.floors) {
-                entries += OracleEntry(fact.subject, fact.relation, fact.`object`, fact.memoryType, fact.statement)
+                entries +=
+                    OracleEntry(
+                        fact.subject,
+                        fact.relation,
+                        fact.`object`,
+                        fact.memoryType,
+                        fact.statement,
+                        sourceTurnOf(batch, fact.statementFloor),
+                    )
             }
             if (fact.restatement != null && fact.restatementFloor in batch.floors) {
-                entries += OracleEntry(fact.subject, fact.relation, fact.`object`, fact.memoryType, fact.restatement)
+                entries +=
+                    OracleEntry(
+                        fact.subject,
+                        fact.relation,
+                        fact.`object`,
+                        fact.memoryType,
+                        fact.restatement,
+                        sourceTurnOf(batch, fact.restatementFloor),
+                    )
             }
             if (fact.update != null && fact.updateFloor in batch.floors) {
                 entries +=
@@ -142,6 +158,7 @@ object OracleOutputs {
                         obj = fact.`object`,
                         memoryType = fact.memoryType,
                         rawText = fact.update.statement,
+                        sourceTurn = sourceTurnOf(batch, fact.updateFloor),
                     )
             }
         }
@@ -156,6 +173,15 @@ object OracleOutputs {
         )
     }
 
+    private fun sourceTurnOf(
+        batch: MemoryEvalBatches.EvalBatch,
+        floor: Int?,
+    ): Int? {
+        if (floor == null) return null
+        val index = batch.turns.indexOfFirst { floor in it.floors }
+        return if (index >= 0) index + 1 else null
+    }
+
     /** ORACLE 合成的一条 triplet 输入（夹具结构化字段 + 该版本的陈述） */
     private data class OracleEntry(
         val subject: String,
@@ -163,6 +189,7 @@ object OracleOutputs {
         val obj: String,
         val memoryType: String,
         val rawText: String,
+        val sourceTurn: Int?,
     )
 
     private fun tripletJson(
@@ -190,6 +217,7 @@ object OracleOutputs {
                 ),
             )
             put("rawText", kotlinx.serialization.json.JsonPrimitive(entry.rawText))
+            entry.sourceTurn?.let { put("sourceTurn", kotlinx.serialization.json.JsonPrimitive(it)) }
         }
 }
 

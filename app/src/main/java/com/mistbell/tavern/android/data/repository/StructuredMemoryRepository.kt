@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
 import com.mistbell.tavern.android.TavernApplication
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
+import com.mistbell.tavern.android.data.api.model.SourceType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.entity.StructuredMemoryEntity
@@ -83,6 +85,17 @@ class StructuredMemoryRepository(
     ): Flow<List<StructuredMemory>> {
         return memoryDao.getVisibleInSession(ownerId, characterId, sessionId).map { entities ->
             entities.map { it.toDomain() }
+        }
+    }
+
+    /** 会话消息按展示序的 id（记忆项「来自第 N 楼」）。 */
+    suspend fun messageIdsInDisplayOrder(
+        ownerId: String,
+        sessionId: String,
+    ): List<String> {
+        awaitResetGate()
+        return withContext(Dispatchers.IO) {
+            db.messageDao().idsInSessionOrder(sessionId, ownerId)
         }
     }
 
@@ -231,6 +244,9 @@ class StructuredMemoryRepository(
                     memory.copy(
                         createdAt = Instant.now().toString(),
                         updatedAt = Instant.now().toString(),
+                        // 用户在记忆页手写的条目从诞生起锁定，后续抽取不能盖掉
+                        editLocked = memory.editLocked || memory.sourceType == SourceType.MANUAL,
+                        status = memory.status.ifBlank { MemoryStatus.ACTIVE },
                     ),
                 )
             val memoryId = memoryDao.insert(entity)
@@ -251,6 +267,65 @@ class StructuredMemoryRepository(
                     emptyList()
                 }
             memoryId to followUps
+        }
+    }
+
+    /**
+     * 抽取落库（调用方已持会话锁）：插入新记忆，并把 [supersedeIds] 里仍有效的旧条标成 superseded。
+     * 同一事务。新条写入失败时旧条不会被作废。
+     */
+    internal suspend fun saveExtractedLocked(
+        memory: StructuredMemory,
+        supersedeIds: List<Long>,
+    ): Pair<Long, List<VectorFollowUp>> {
+        awaitResetGate()
+        return db.withTransaction {
+            val (memoryId, createFollowUps) = createMemoryLocked(memory)
+            val followUps = createFollowUps.toMutableList()
+            val sessionId = requireNotNull(memory.sessionId)
+            for (oldId in supersedeIds) {
+                if (oldId == memoryId) continue
+                followUps += markSupersededLocked(oldId, memoryId, memory.ownerId, sessionId)
+            }
+            memoryId to followUps
+        }
+    }
+
+    /**
+     * 把一条有效记忆标成 superseded，并安排删除它的摘要向量。
+     * 调用方已持会话锁。已不是 active 的行不再改。
+     */
+    internal suspend fun markSupersededLocked(
+        id: Long,
+        supersededBy: Long,
+        ownerId: String,
+        sessionId: String,
+    ): List<VectorFollowUp> {
+        awaitResetGate()
+        return db.withTransaction {
+            val existing = memoryDao.getById(id) ?: return@withTransaction emptyList()
+            check(existing.ownerId == ownerId && existing.sessionId == sessionId) {
+                "记忆 $id 归属 (${existing.ownerId}, ${existing.sessionId}) 与声明的 ($ownerId, $sessionId) 不一致，拒绝作废"
+            }
+            if (existing.status != MemoryStatus.ACTIVE) return@withTransaction emptyList()
+            memoryDao.update(
+                existing.copy(
+                    status = MemoryStatus.SUPERSEDED,
+                    supersededBy = supersededBy,
+                    updatedAt = Instant.now().toString(),
+                ),
+            )
+            memoryDao.ensureVectorRevision(id)
+            val written = requireNotNull(memoryDao.getById(id))
+            val operationId = outboxScheduler.enqueueSummary(written)
+            listOf(
+                VectorFollowUp.DeleteCopy(
+                    memoryId = written.id,
+                    revisionAtCommit = written.vectorRevision,
+                    lockSessionId = sessionId,
+                    operationId = operationId,
+                ),
+            )
         }
     }
 
@@ -278,7 +353,13 @@ class StructuredMemoryRepository(
             check(existing.ownerId == memory.ownerId) { "记忆的 owner 归属不允许变更" }
             validateOwnership(memory.ownerId, memory.sessionId)
             val entity =
-                StructuredMemoryEntity.fromDomain(memory.copy(updatedAt = Instant.now().toString()))
+                StructuredMemoryEntity.fromDomain(
+                    memory.copy(
+                        updatedAt = Instant.now().toString(),
+                        // 这条入口只有用户编辑在用。编辑即锁定，抽取不能再自动取代。
+                        editLocked = true,
+                    ),
+                )
             memoryDao.update(entity)
             memoryDao.ensureVectorRevision(memory.id)
             val writtenEntity = requireNotNull(memoryDao.getById(memory.id))

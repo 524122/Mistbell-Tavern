@@ -22,6 +22,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mistbell.tavern.android.data.api.model.MemoryType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactSource
 import com.mistbell.tavern.android.ui.theme.AccentBlue
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -31,6 +32,7 @@ fun StructuredMemoryScreen(
     characterId: String? = null,
     sessionId: String? = null,
     onBack: () -> Unit,
+    onJumpToSource: (messageId: String) -> Unit = {},
     viewModel: StructuredMemoryViewModel =
         viewModel(
             factory =
@@ -40,6 +42,7 @@ fun StructuredMemoryScreen(
         ),
 ) {
     val memories by viewModel.memories.collectAsState()
+    val sourceFloors by viewModel.sourceFloors.collectAsState()
     val typeFilter by viewModel.typeFilter.collectAsState()
     val showCreateDialog by viewModel.showCreateDialog.collectAsState()
     val editingMemory by viewModel.editingMemory.collectAsState()
@@ -151,8 +154,11 @@ fun StructuredMemoryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(memories) { memory ->
+                    val source = sourceFloors[memory.id]
                     MemoryCard(
                         memory = memory,
+                        sourceFloorLabel = source?.let { FactSource.floorLabel(it.second) },
+                        onSourceClick = source?.let { { onJumpToSource(it.first) } },
                         onEdit = { viewModel.editMemory(memory) },
                         onDelete = { viewModel.deleteMemory(memory.id) },
                     )
@@ -179,6 +185,8 @@ fun StructuredMemoryScreen(
 @Composable
 fun MemoryCard(
     memory: StructuredMemory,
+    sourceFloorLabel: String? = null,
+    onSourceClick: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -276,6 +284,17 @@ fun MemoryCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (sourceFloorLabel != null && onSourceClick != null) {
+                        TextButton(
+                            onClick = onSourceClick,
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text(
+                                text = sourceFloorLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 }
 

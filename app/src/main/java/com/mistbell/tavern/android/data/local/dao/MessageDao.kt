@@ -114,6 +114,19 @@ interface MessageDao {
         ownerId: String,
     ): List<String>
 
+    /** 会话展示序：时间升序，并列用 id。给记忆项「来自第 N 楼」用。 */
+    @Query(
+        """
+        SELECT id FROM messages
+        WHERE session_id = :sessionId AND owner_id = :ownerId
+        ORDER BY created_at ASC, id ASC
+        """,
+    )
+    suspend fun idsInSessionOrder(
+        sessionId: String,
+        ownerId: String,
+    ): List<String>
+
     // 注意：必须先于 deleteById(target) 调用——本查询通过子查询定位目标消息的时间，
     // 若目标行已不存在则整条条件为 NULL，不会删除任何消息（安全边界，调用方依赖此语义）。
     // created_at 为 ISO-8601 字符串，字典序即时间序；同一时间戳的并列消息用 rowid（插入序）决胜，

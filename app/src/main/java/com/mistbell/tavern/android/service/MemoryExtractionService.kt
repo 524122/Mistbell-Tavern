@@ -6,8 +6,11 @@ import com.mistbell.tavern.android.TavernApplication
 import com.mistbell.tavern.android.data.api.ChatMessage
 import com.mistbell.tavern.android.data.api.LlmClient
 import com.mistbell.tavern.android.data.api.LlmConfig
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
 import com.mistbell.tavern.android.data.api.withCallOverrides
+import com.mistbell.tavern.android.data.memory.FactLifecycle
+import com.mistbell.tavern.android.data.memory.FactSource
 import com.mistbell.tavern.android.data.repository.SessionMutationLocks
 import com.mistbell.tavern.android.data.repository.StructuredMemoryRepository
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +21,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import kotlin.math.min
@@ -33,7 +37,6 @@ class MemoryExtractionService(
         private const val MIN_DIALOGUE_LENGTH = 30
         private const val MIN_MEMORY_CONTENT_LENGTH = 10
         private const val MIN_IMPORTANCE_SCORE = 0.5 // 降低阈值，让更多内容有机会被保存
-        private const val SIMILARITY_THRESHOLD = 0.85
 
         /** 空正文重试时追加：部分模型会把输出预算全花在思考过程上，导致 JSON 正文为空 */
         private const val NO_REASONING_SUFFIX =
@@ -51,6 +54,13 @@ class MemoryExtractionService(
     data class SaveResult(
         val savedCount: Int,
         val vectorFollowUps: List<StructuredMemoryRepository.VectorFollowUp>,
+    )
+
+    private data class ExtractionWrite(
+        val ownerId: String,
+        val characterId: String,
+        val sessionId: String,
+        val turns: List<DialogueTurn>,
     )
 
     // 多轮合并抽取：ChatRepository 攒满若干轮后一次性传入，摊薄每轮一次 LLM 调用的固定开销。
@@ -75,7 +85,7 @@ class MemoryExtractionService(
                     ownerId = ownerId,
                     characterId = characterId,
                     sessionId = sessionId,
-                    messageIds = turns.flatMap { it.messageIds }.distinct(),
+                    turns = turns,
                 )
             }
         structuredMemoryRepository.runVectorFollowUps(result.vectorFollowUps)
@@ -144,38 +154,27 @@ class MemoryExtractionService(
         ownerId: String,
         characterId: String,
         sessionId: String,
-        messageIds: List<String>,
+        turns: List<DialogueTurn>,
     ): SaveResult {
-        val existingMemories =
-            structuredMemoryRepository.getMemoriesByOwnerAndSession(ownerId, sessionId)
+        val live =
+            structuredMemoryRepository.getMemoriesByOwnerAndSession(ownerId, sessionId).toMutableList()
 
         var savedCount = 0
         var saveFailures = 0
         val followUps = mutableListOf<StructuredMemoryRepository.VectorFollowUp>()
-        candidates
-            .filter { candidate -> !isDuplicate(candidate, existingMemories) }
-            .forEach { candidate ->
-                try {
-                    val memory =
-                        convertToMemoryDomain(
-                            candidate = candidate,
-                            ownerId = ownerId,
-                            characterId = characterId,
-                            sourceSessionId = sessionId,
-                            messageIds = messageIds,
-                        )
-                    // createMemoryLocked：调用方已持会话锁，锁内做归属硬校验（owner + session），
-                    // 不嵌套取锁（Mutex 不可重入）；向量收尾收集到 followUps，出锁后统一执行
-                    val (_, createFollowUps) =
-                        structuredMemoryRepository.createMemoryLocked(memory)
-                    followUps.addAll(createFollowUps)
-                    savedCount++
-                    Log.d(TAG, "Saved memory candidate #$savedCount")
-                } catch (e: Exception) {
-                    saveFailures++
-                    Log.e(TAG, "Failed to save memory: ${e.message}", e)
-                }
+        val write = ExtractionWrite(ownerId, characterId, sessionId, turns)
+
+        for (candidate in candidates) {
+            try {
+                val action = writeCandidate(candidate, write, live, followUps)
+                if (action == null) continue
+                savedCount++
+                Log.d(TAG, "Saved memory candidate #$savedCount ($action)")
+            } catch (e: Exception) {
+                saveFailures++
+                Log.e(TAG, "Failed to save memory: ${e.message}", e)
             }
+        }
 
         if (saveFailures > 0) {
             check(saveFailures == 0) { "$saveFailures memory candidates failed to save" }
@@ -185,16 +184,76 @@ class MemoryExtractionService(
         return SaveResult(savedCount = savedCount, vectorFollowUps = followUps)
     }
 
+    private suspend fun writeCandidate(
+        candidate: MemoryCandidate,
+        write: ExtractionWrite,
+        live: MutableList<StructuredMemory>,
+        followUps: MutableList<StructuredMemoryRepository.VectorFollowUp>,
+    ): FactLifecycle.Action? {
+        val ruling = rulingFor(candidate, live)
+        if (ruling.action == FactLifecycle.Action.SKIP_RESTATEMENT) return null
+        val memory =
+            convertToMemoryDomain(
+                candidate = candidate,
+                ownerId = write.ownerId,
+                characterId = write.characterId,
+                sourceSessionId = write.sessionId,
+                turns = write.turns,
+            ).copy(factKey = ruling.factKey)
+        val (memoryId, createFollowUps) =
+            structuredMemoryRepository.saveExtractedLocked(memory, ruling.supersedeIds)
+        followUps.addAll(createFollowUps)
+        retireInBatch(live, ruling.supersedeIds, memoryId)
+        live.add(memory.copy(id = memoryId, status = MemoryStatus.ACTIVE))
+        return ruling.action
+    }
+
+    private fun rulingFor(
+        candidate: MemoryCandidate,
+        existing: List<StructuredMemory>,
+    ): FactLifecycle.Ruling =
+        FactLifecycle.rule(
+            candidate =
+                FactLifecycle.Candidate(
+                    subject = candidate.subject,
+                    relation = candidate.relation,
+                    value = candidate.objValue,
+                    content = candidate.content,
+                ),
+            active =
+                existing
+                    .filter { it.status == MemoryStatus.ACTIVE }
+                    .map { FactLifecycle.snapshotOf(it) },
+        )
+
+    private fun retireInBatch(
+        existing: MutableList<StructuredMemory>,
+        supersededIds: List<Long>,
+        memoryId: Long,
+    ) {
+        val superseded = supersededIds.toSet()
+        for (index in existing.indices) {
+            if (existing[index].id !in superseded) continue
+            existing[index] =
+                existing[index].copy(
+                    status = MemoryStatus.SUPERSEDED,
+                    supersededBy = memoryId,
+                )
+        }
+    }
+
     // 多轮拼接：轮间空行分隔；无用户消息的轮次（群聊"让TA继续"）省略 User 行
     // internal：记忆评测回放按应用真实拼法重放批次（与其余管线共用同一实现）
     internal fun buildDialogueText(turns: List<DialogueTurn>): String {
-        return turns.joinToString("\n\n") { turn ->
-            if (turn.userMessage.isBlank()) {
-                "Assistant: ${turn.assistantMessage}"
-            } else {
-                "User: ${turn.userMessage}\nAssistant: ${turn.assistantMessage}"
+        val bodies =
+            turns.map { turn ->
+                if (turn.userMessage.isBlank()) {
+                    "Assistant: ${turn.assistantMessage}"
+                } else {
+                    "User: ${turn.userMessage}\nAssistant: ${turn.assistantMessage}"
+                }
             }
-        }
+        return FactSource.labeledDialogue(bodies)
     }
 
     // internal：评测回放需与生产路径共用同一道快速质量闸（短/低质对话在真实链路里不会触发抽取）。
@@ -327,7 +386,8 @@ class MemoryExtractionService(
                   "importance": 0.0,
                   "tags": ["2-6个关键词"],
                   "aliases": ["0-4个别名/同义说法"],
-                  "rawText": "10-80字第三人称陈述"
+                  "rawText": "10-80字第三人称陈述",
+                  "sourceTurn": 1
                 }
               ]
             }
@@ -351,6 +411,7 @@ class MemoryExtractionService(
                - 事件有时间线索（明天/上周）→ 写进 rawText
                - 与已有记忆冲突 → rawText 显式写"已改为"
             5. **数量**：整段最多 10 条，优先 importance ≥ 0.6
+            6. **来源**：对话片段按 [轮 N] 标注。每条事实加 sourceTurn 为该事实出现的轮次 N（从 1 起）。不确定就省略该字段。
 
             **importance 标尺：**
             - 0.85-1.0：重大创伤、生死、誓言、核心身份
@@ -359,7 +420,7 @@ class MemoryExtractionService(
             - 0.35-0.5：一般背景、一次性事件、世界设定细节
 
             **示例：**
-            "我叫墨轩" → {"subject":"user","relation":"name","object":"墨轩","memoryType":"identity","importance":0.9,"tags":["名字","身份"],"aliases":["墨轩","名字"],"rawText":"user 的名字是墨轩"}
+            "我叫墨轩" → {"subject":"user","relation":"name","object":"墨轩","memoryType":"identity","importance":0.9,"tags":["名字","身份"],"aliases":["墨轩","名字"],"rawText":"user 的名字是墨轩","sourceTurn":1}
 
             "我不喜欢被叫主人" → {"subject":"user","relation":"boundary","object":"不喜欢被叫主人","memoryType":"preference","importance":0.8,"tags":["称呼","边界"],"aliases":["主人","称呼偏好"],"rawText":"user 不喜欢被叫主人"}
 
@@ -437,6 +498,7 @@ class MemoryExtractionService(
                                     alias.jsonPrimitive.contentOrNull?.trim()?.let { add(it) }
                                 }
                             }.filter { it.isNotBlank() }.distinct(),
+                        sourceTurn = MemoryExtractionJson.readSourceTurn(obj),
                     )
                 }.getOrNull()
             }
@@ -476,7 +538,7 @@ class MemoryExtractionService(
         ownerId: String,
         characterId: String,
         sourceSessionId: String,
-        messageIds: List<String>,
+        turns: List<DialogueTurn>,
     ): StructuredMemory {
         val now = Instant.now().toString()
         // 优先使用自然语言描述作为标题，避免机械拼接的不自然感
@@ -511,7 +573,7 @@ class MemoryExtractionService(
             updatedAt = now,
             lastAccessedAt = now,
             accessCount = 0,
-            relatedMessageIds = messageIds,
+            relatedMessageIds = FactSource.resolveMessageIds(candidate.sourceTurn, turns.map { it.messageIds }),
             sourceType = "auto_extract",
         )
     }
@@ -562,39 +624,6 @@ class MemoryExtractionService(
                 "${candidate.subject} ${candidate.relation} ${candidate.objValue} ${candidate.content}",
             )
         return candidate.keywords + candidate.tags + generated
-    }
-
-    private fun isDuplicate(
-        candidate: MemoryCandidate,
-        existing: List<StructuredMemory>,
-    ): Boolean {
-        val candidateContent = normalizeForCompare(candidate.content)
-        if (candidateContent.isBlank()) return true
-
-        return existing.any { memory ->
-            val existingContent = normalizeForCompare(memory.content)
-            if (existingContent.isBlank()) return@any false
-            if (
-                candidateContent.length >= 8 &&
-                (candidateContent.contains(existingContent) || existingContent.contains(candidateContent))
-            ) {
-                return@any true
-            }
-            calculateSimilarity(candidateContent, existingContent) > SIMILARITY_THRESHOLD
-        }
-    }
-
-    private fun calculateSimilarity(
-        text1: String,
-        text2: String,
-    ): Double {
-        val words1 = tokenSetForSimilarity(text1)
-        val words2 = tokenSetForSimilarity(text2)
-        if (words1.isEmpty() || words2.isEmpty()) return 0.0
-
-        val intersection = words1.intersect(words2).size
-        val union = words1.union(words2).size
-        return if (union == 0) 0.0 else intersection.toDouble() / union
     }
 
     private fun tokenSetForSimilarity(text: String): Set<String> {
@@ -717,6 +746,7 @@ class MemoryExtractionService(
         val importance: Double,
         val tags: List<String>,
         val keywords: List<String>,
+        val sourceTurn: Int? = null,
     )
 }
 
@@ -729,6 +759,13 @@ class MemoryExtractionService(
  * 否则整轮静默产出 0 条（这正是长期记忆"从不入库"的根因）。
  */
 internal object MemoryExtractionJson {
+    /** triplet 上的来源轮次：数字或数字字符串；缺键/非法由调用方按整批回落。 */
+    fun readSourceTurn(obj: kotlinx.serialization.json.JsonObject): Int? {
+        val element = obj["sourceTurn"] ?: obj["source_turn"] ?: return null
+        val primitive = runCatching { element.jsonPrimitive }.getOrNull() ?: return null
+        return FactSource.parseSourceTurn(primitive.intOrNull) ?: FactSource.parseSourceTurn(primitive.contentOrNull)
+    }
+
     /** 剥代码围栏、剥离 JSON 前后的说明文字/推理残留、去掉尾随逗号 */
     fun cleanup(rawJson: String): String {
         var s = rawJson.trim()

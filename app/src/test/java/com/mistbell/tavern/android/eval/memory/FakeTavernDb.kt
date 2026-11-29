@@ -368,6 +368,11 @@ class FakeTavernDb {
             },
             "searchByContentTermsInSessions" to { args -> searchMessages(args) },
             "idsBySession" to { args -> messagesFor(args[0] as String, args[1] as String).map { it.id } },
+            "idsInSessionOrder" to { args ->
+                messagesFor(args[0] as String, args[1] as String)
+                    .sortedWith(compareBy({ it.createdAt }, { it.id }))
+                    .map { it.id }
+            },
             "existingIds" to { args ->
                 @Suppress("UNCHECKED_CAST")
                 (args[0] as List<String>).filter { messages.containsKey(it) }

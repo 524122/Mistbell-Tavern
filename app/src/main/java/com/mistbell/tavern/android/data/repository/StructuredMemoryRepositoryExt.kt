@@ -1,8 +1,9 @@
 package com.mistbell.tavern.android.data.repository
 
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
 
-/**
+/*
  * 结构化记忆的向量同步辅助。
  *
  * 历史遗留：本文件曾移植后端 `retrieveForConversation()` 作为召回实现，但生产链路实际走
@@ -14,10 +15,10 @@ import com.mistbell.tavern.android.data.api.model.StructuredMemory
 /**
  * 检查记忆是否需要同步到向量数据库
  *
- * 同步阈值：重要性 >= 7
+ * 同步阈值：重要性 >= 7，且仍是有效记忆。被取代或失效的条目清掉摘要副本。
  */
 fun StructuredMemory.shouldSyncToVector(): Boolean {
-    return importance >= 7
+    return importance >= 7 && status == MemoryStatus.ACTIVE
 }
 
 /**

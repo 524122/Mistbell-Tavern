@@ -17,7 +17,15 @@ data class StructuredMemory(
     val lastAccessedAt: String?,
     val accessCount: Int = 0,
     val relatedMessageIds: List<String> = emptyList(),
-    val sourceType: String = "manual", // manual, auto_extract, import
+    val sourceType: String = "manual",
+    /** 见 [MemoryStatus]。存量行迁移后为 active。 */
+    val status: String = MemoryStatus.ACTIVE,
+    /** `normalize(subject)|normalize(relation)`。空串表示没有稳定三元组，不能据此作废旧条。 */
+    val factKey: String = "",
+    /** 被哪一条新记忆取代。0 表示没有。 */
+    val supersededBy: Long = 0,
+    /** 用户写过或改过的记忆。抽取不能自动取代它。 */
+    val editLocked: Boolean = false,
 )
 
 /**
@@ -125,4 +133,14 @@ object SourceType {
             IMPORT -> "导入"
             else -> "未知"
         }
+}
+
+/**
+ * 结构化记忆的生命周期。注入与记忆管理列表只取 [ACTIVE]。
+ * 取值与 `structured_memory.status` 的默认值、迁移 DDL 逐字一致。
+ */
+object MemoryStatus {
+    const val ACTIVE = "active"
+    const val SUPERSEDED = "superseded"
+    const val INVALID = "invalid"
 }

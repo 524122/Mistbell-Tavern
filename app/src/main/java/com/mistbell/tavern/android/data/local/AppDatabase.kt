@@ -30,7 +30,7 @@ import com.mistbell.tavern.android.data.local.entity.*
         GlobalRegexRuleEntity::class,
         ExtensionPackEntity::class,
     ],
-    version = 39,
+    version = 40,
     // schema 导出到 app/schemas/，Room 编译期校验 + 迁移测试基线（ROADMAP"防静默清库"）
     exportSchema = true,
 )
@@ -903,6 +903,30 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
+        // v39→v40：事实生命周期。structured_memory 追加 status / fact_key / superseded_by / edit_locked。
+        // 存量行默认 active、无键、未锁定，行为与升级前一致，直到新的抽取按键作废旧条。
+        // 摘要触发器的函数体要改（UPSERT 还看 status），CREATE IF NOT EXISTS 不会替换旧函数体，所以先 DROP。
+        internal val MIGRATION_39_40_SQL: List<String> =
+            listOf(
+                "ALTER TABLE structured_memory ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+                "ALTER TABLE structured_memory ADD COLUMN fact_key TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE structured_memory ADD COLUMN superseded_by INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE structured_memory ADD COLUMN edit_locked INTEGER NOT NULL DEFAULT 0",
+                "CREATE INDEX IF NOT EXISTS `index_structured_memory_owner_id_session_id_status` " +
+                    "ON `structured_memory` (`owner_id`, `session_id`, `status`)",
+            )
+
+        @Suppress("MagicNumber")
+        internal val MIGRATION_39_40 =
+            object : Migration(MIGRATION_38_39.endVersion, MIGRATION_38_39.endVersion + 1) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    MIGRATION_39_40_SQL.forEach(db::execSQL)
+                    db.execSQL("DROP TRIGGER IF EXISTS structured_memory_vector_insert")
+                    db.execSQL("DROP TRIGGER IF EXISTS structured_memory_vector_update")
+                    VECTOR_SYNC_TRIGGER_SQL.forEach(db::execSQL)
+                }
+            }
+
         /**
          * 全部已登记的迁移，按版本升序——生产库（[getInstance]）与迁移测试共用的唯一清单。
          *
@@ -949,6 +973,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_36_37,
                 MIGRATION_37_38,
                 MIGRATION_38_39,
+                MIGRATION_39_40,
             )
 
         internal val vectorSyncCallback =

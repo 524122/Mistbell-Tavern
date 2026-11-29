@@ -29,6 +29,7 @@ interface StructuredMemoryDao {
      */
     @Query(
         "SELECT * FROM structured_memory WHERE owner_id = :ownerId AND session_id IN (:sessionIds) " +
+            "AND status = 'active' " +
             "ORDER BY importance DESC, created_at DESC LIMIT :limit",
     )
     suspend fun getPromptCandidatesInSessions(
@@ -108,7 +109,7 @@ interface StructuredMemoryDao {
      */
     @Query(
         "SELECT * FROM structured_memory WHERE owner_id = :ownerId AND session_id = :sessionId " +
-            "AND (:characterId IS NULL OR 1 = 1) ORDER BY created_at DESC",
+            "AND status = 'active' AND (:characterId IS NULL OR 1 = 1) ORDER BY created_at DESC",
     )
     fun getVisibleInSession(
         ownerId: String,

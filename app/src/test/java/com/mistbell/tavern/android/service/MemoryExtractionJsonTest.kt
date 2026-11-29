@@ -92,4 +92,13 @@ class MemoryExtractionJsonTest {
     fun `非数组结构不抢救`() {
         assertNull(MemoryExtractionJson.salvageTruncated("{\"error\": \"模型拒绝\"}"))
     }
+
+    @Test
+    fun `sourceTurn 读数字或数字字符串，非法则空`() {
+        fun obj(json: String) = Json.parseToJsonElement(json).jsonObject
+        assertEquals(2, MemoryExtractionJson.readSourceTurn(obj("""{"sourceTurn":2}""")))
+        assertEquals(3, MemoryExtractionJson.readSourceTurn(obj("""{"source_turn":"3"}""")))
+        assertNull(MemoryExtractionJson.readSourceTurn(obj("""{"sourceTurn":0}""")))
+        assertNull(MemoryExtractionJson.readSourceTurn(obj("""{"rawText":"x"}""")))
+    }
 }

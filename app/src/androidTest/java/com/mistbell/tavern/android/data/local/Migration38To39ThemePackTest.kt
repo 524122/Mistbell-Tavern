@@ -14,12 +14,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * v38→v39 迁移完整性测试（instrumented，M4/M6 主题渲染引擎，THEME_FRAMEWORK_DESIGN.md §3.2）。
+ * v38 存量主题包升级到当前库版本的完整性测试（instrumented，M4/M6 主题渲染引擎，
+ * THEME_FRAMEWORK_DESIGN.md §3.2）。
  *
  * 模拟真实用户升级路径：按 Room 导出的 v38 schema 快照（38.json，androidTest assets）逐表
- * 重建旧库 + 写入存量 theme_packs 行 → Room 打开执行 MIGRATION_38_39 → 断言两新列默认值
+ * 重建旧库 + 写入存量 theme_packs 行 → 用生产同款 [AppDatabase.ALL_MIGRATIONS] 打开到当前版本
+ * （先 38→39 加 capabilities / template_version，再继续走到现行版本）→ 断言两新列默认值
  * 逐字符对齐实体注解、存量行数据无损、迁移后 schema 通过 Room 全量校验（identity 校验隐含
  * 在打开流程中，任何列/索引不匹配都会 IllegalStateException）。
+ *
+ * 不要在这里只登记 38→39：AppDatabase 升到 40 后，缺 39→40 会报
+ * "A migration from 38 to 40 was required but not found"。后续升版同样走 ALL_MIGRATIONS。
  *
  * v38 schema 快照来自 app/schemas/…/38.json（KSP 自动导出的冻结基线）：迁移后如果有人
  * 原地改实体列，Room 打开校验即失败，测试随之变红——schema 纪律「绝不原地改」的防线。
@@ -86,9 +91,10 @@ class Migration38To39ThemePackTest {
         raw.close()
     }
 
+    /** 用生产同款清单打开到当前版本，不要手抄单步迁移。 */
     private fun openWithRoom(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.Companion.MIGRATION_38_39)
+            .addMigrations(*AppDatabase.ALL_MIGRATIONS)
             .allowMainThreadQueries()
             .build()
 

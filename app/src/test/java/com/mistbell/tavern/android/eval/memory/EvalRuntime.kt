@@ -146,7 +146,7 @@ internal class JvmMemoryEvalPipeline(
         ownerId: String,
         characterId: String,
         sessionId: String,
-        messageIds: List<String>,
+        turns: List<EvalDialogueTurn>,
     ): MemoryExtractionService.SaveResult =
         // saveCandidatesLocked 的调用契约是"调用方已持会话锁"（与 ChatRepository.launchMemoryExtraction 一致）
         SessionMutationLocks.withSessionLock(sessionId) {
@@ -155,7 +155,7 @@ internal class JvmMemoryEvalPipeline(
                 ownerId = ownerId,
                 characterId = characterId,
                 sessionId = sessionId,
-                messageIds = messageIds,
+                turns = turns,
             )
         }
 

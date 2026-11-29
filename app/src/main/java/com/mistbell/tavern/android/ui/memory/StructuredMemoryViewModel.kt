@@ -9,7 +9,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mistbell.tavern.android.data.api.model.SourceType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactSource
 import com.mistbell.tavern.android.data.repository.StructuredMemoryRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -27,6 +29,7 @@ data class MemoryDraft(
     val tags: List<String>,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class StructuredMemoryViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StructuredMemoryRepository(application)
 
@@ -63,6 +66,29 @@ class StructuredMemoryViewModel(application: Application) : AndroidViewModel(app
                     .map { all -> all.filter { q.matches(it) } }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /**
+     * 记忆 id → (来源消息 id, 楼层)。楼层按会话消息时间序，1-based。
+     * 没有 related_message_ids 或消息已不在会话里的条目不进表。
+     */
+    val sourceFloors: StateFlow<Map<Long, Pair<String, Int>>> =
+        combine(memories, _ownerId, _sessionId) { list, owner, session ->
+            Triple(list, owner, session)
+        }.flatMapLatest { (list, owner, session) ->
+            flow {
+                if (session.isNullOrBlank()) {
+                    emit(emptyMap())
+                } else {
+                    val ordered = repository.messageIdsInDisplayOrder(owner, session)
+                    emit(
+                        list.mapNotNull { memory ->
+                            val hit = FactSource.sourceFloor(memory.relatedMessageIds, ordered) ?: return@mapNotNull null
+                            memory.id to hit
+                        }.toMap(),
+                    )
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     /** 列表筛选条件：类型精确匹配 + 标题/正文关键词（大小写不敏感） */
     private data class MemoryQuery(

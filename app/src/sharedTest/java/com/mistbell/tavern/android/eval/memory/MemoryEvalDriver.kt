@@ -49,7 +49,7 @@ interface MemoryEvalPipeline {
         ownerId: String,
         characterId: String,
         sessionId: String,
-        messageIds: List<String>,
+        turns: List<MemoryExtractionService.DialogueTurn>,
     ): MemoryExtractionService.SaveResult
 
     /** 真实向量同步收尾（锁外） */
@@ -413,7 +413,14 @@ class MemoryEvalDriver(
                     ownerId = ownerId,
                     characterId = characterId,
                     sessionId = session.id,
-                    messageIds = batch.turns.flatMap { it.messageIds }.distinct(),
+                    turns =
+                        batch.turns.map {
+                            MemoryExtractionService.DialogueTurn(
+                                userMessage = it.userMessage,
+                                assistantMessage = it.assistantMessage,
+                                messageIds = it.messageIds,
+                            )
+                        },
                 )
             pipeline.runVectorFollowUps(result.vectorFollowUps)
             pruneHalfIfRequested()

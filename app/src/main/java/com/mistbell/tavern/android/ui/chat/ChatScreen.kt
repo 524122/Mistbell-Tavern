@@ -267,6 +267,7 @@ fun ChatScreen(
     val groupMode by viewModel.groupMode.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val focusedMessageId by viewModel.focusedMessageId.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     // —— 长按动作 pill（微信式横排图标浮层，Popup 独立窗口绘制）——
@@ -402,7 +403,17 @@ fun ChatScreen(
     // jumpedToBottom 虽被 remember(sessionId) 复位，却没有任何 effect 再执行，
     // 导致切会话后列表停留在旧滚动位置。加入 sessionId 后每次切会话必然重新执行，
     // 完成一次"跳到底部"的开场定位
+    LaunchedEffect(focusedMessageId, messages) {
+        val id = focusedMessageId ?: return@LaunchedEffect
+        val index = messages.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            listState.scrollToItem(index)
+            viewModel.consumeFocusedMessage()
+        }
+    }
+
     LaunchedEffect(sessionId, messages.size, isTyping) {
+        if (focusedMessageId != null) return@LaunchedEffect
         if (!jumpedToBottom) {
             if (messages.isNotEmpty() || isTyping) {
                 // 首次加载（消息从空到非空）：瞬时跳到底部，不做动画，
