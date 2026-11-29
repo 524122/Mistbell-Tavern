@@ -118,6 +118,55 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }.map { session -> session?.mode == SESSION_MODE_GROUP }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    /**
+     * 存量未开启的会话超过 60 楼时提示一次（P4 默认开启）。
+     * 用户已选定开/关、全局已回退、或本会话已经提示过 → 不弹。
+     */
+    val floorMemoryPrompt: StateFlow<Boolean> =
+        _activeSessionId
+            .flatMapLatest { sessionId ->
+                if (sessionId.isBlank()) {
+                    flowOf(false)
+                } else {
+                    combine(
+                        db.sessionDao().observeById(sessionId),
+                        db.settingsDao().observeValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+                        db.settingsDao().observeValue(ChatSettingsResolver.floorMemoryPromptKey(sessionId)),
+                    ) { session, defaultOnRaw, promptedRaw ->
+                        ChatSettingsResolver.shouldPromptFloorMemory(
+                            messageCount = session?.messageCount ?: 0,
+                            sessionLtm = session?.enableLongTermMemory,
+                            defaultOn = ChatSettingsResolver.sessionMemoryDefaultOn(defaultOnRaw),
+                            alreadyPrompted = promptedRaw == "1",
+                        )
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun acceptFloorMemoryPrompt() {
+        val sessionId = _activeSessionId.value
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            val session = db.sessionDao().getById(sessionId) ?: return@launch
+            db.sessionDao().updateLtmEnabled(
+                sessionId = sessionId,
+                ownerId = session.ownerId,
+                characterId = session.characterId,
+                enabled = true,
+            )
+            settingsRepo.upsertValue(ChatSettingsResolver.floorMemoryPromptKey(sessionId), "1")
+        }
+    }
+
+    fun dismissFloorMemoryPrompt() {
+        val sessionId = _activeSessionId.value
+        if (sessionId.isBlank()) return
+        viewModelScope.launch {
+            settingsRepo.upsertValue(ChatSettingsResolver.floorMemoryPromptKey(sessionId), "1")
+        }
+    }
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 

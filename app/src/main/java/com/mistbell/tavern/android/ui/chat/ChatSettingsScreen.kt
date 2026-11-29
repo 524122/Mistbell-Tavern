@@ -29,6 +29,7 @@ import com.mistbell.tavern.android.data.local.entity.ApiConfigEntity
 import com.mistbell.tavern.android.data.local.entity.SessionEntity
 import com.mistbell.tavern.android.data.local.entity.ThemePackEntity
 import com.mistbell.tavern.android.data.model.UiMode
+import com.mistbell.tavern.android.data.repository.ChatSettingsResolver
 import com.mistbell.tavern.android.data.repository.SettingsRepository
 import com.mistbell.tavern.android.data.repository.ThemePackRepository
 import com.mistbell.tavern.android.data.repository.WorldBookRepository
@@ -57,6 +58,12 @@ class ChatSettingsViewModel(application: Application) : AndroidViewModel(applica
     // 直接暴露进程级常驻流 AppContainer.uiMode（null=模式未知，界面此时不渲染模式相关入口，
     // 与执行闸门「未知不放行」同一口径）；不做本页 stateIn（初值高级 + WhileSubscribed 会反复闪错）
     val uiMode: StateFlow<UiMode?> = getApplication<TavernApplication>().container.uiMode
+
+    val sessionMemoryDefaultOn: StateFlow<Boolean> =
+        db.settingsDao()
+            .observeValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON)
+            .map { ChatSettingsResolver.sessionMemoryDefaultOn(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     init {
         viewModelScope.launch {
@@ -309,7 +316,7 @@ class ChatSettingsViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    // 三态设置：value = null 清除覆盖（跟随全局），true/false 显式写入；定向更新避免整体 upsert 覆盖其他字段
+    // 显式开/关；关掉时丢掉该会话已攒下的抽取批次，避免白花一次调用
     fun setLongTermMemory(value: Boolean?) {
         _enableLongTermMemory.value = value
         currentSessionId?.let { sessionId ->
@@ -323,6 +330,9 @@ class ChatSettingsViewModel(application: Application) : AndroidViewModel(applica
                             characterId = session.characterId,
                             enabled = value,
                         )
+                        if (value != true) {
+                            getApplication<TavernApplication>().container.pendingExtractionStore.discard(sessionId)
+                        }
                         android.util.Log.d("ChatSettings", "Updated enableLongTermMemory: $value")
                     }
                 } catch (e: Exception) {
@@ -432,6 +442,7 @@ fun ChatSettingsScreen(
     val layoutRendererEnabled by viewModel.layoutRendererEnabled.collectAsState()
     val characterDefaultWorldBookId by viewModel.characterDefaultWorldBookId.collectAsState()
     val enableLongTermMemory by viewModel.enableLongTermMemory.collectAsState()
+    val sessionMemoryDefaultOn by viewModel.sessionMemoryDefaultOn.collectAsState()
     val contextTokenLimit by viewModel.contextTokenLimit.collectAsState()
     val globalDefaultContextTokens by viewModel.globalDefaultContextTokens.collectAsState()
     val selectedCharacterIds by viewModel.selectedCharacterIds.collectAsState()
@@ -751,7 +762,7 @@ fun ChatSettingsScreen(
                 }
             }
 
-            // 会话记忆三态：跟随全局 / 开启 / 关闭
+            // 会话记忆：成本可见；全局回退时运行时仍关
             Card(
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -767,12 +778,22 @@ fun ChatSettingsScreen(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = "保存对话内容到会话记忆",
+                        text = ChatSettingsResolver.SESSION_MEMORY_COST_COPY,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val runtimeOn =
+                        ChatSettingsResolver.longTermMemoryRuntimeEnabled(
+                            enableLongTermMemory,
+                            sessionMemoryDefaultOn,
+                        )
                     Text(
-                        text = "当前生效：${if (enableLongTermMemory == true) "开" else "关"}",
+                        text =
+                            if (sessionMemoryDefaultOn) {
+                                "当前生效：${if (runtimeOn) "开" else "关"}"
+                            } else {
+                                "当前生效：关（设置里已暂停全部会话记忆）"
+                            },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

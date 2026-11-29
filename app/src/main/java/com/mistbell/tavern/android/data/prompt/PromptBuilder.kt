@@ -836,9 +836,12 @@ object PromptBuilder {
                             settingsDao.getValue("default_context_tokens"),
                         ),
                 )
-            // 全局默认记忆开关已删除：会话显式值优先，未设置即为关
+            // 运行时闸门：全局回退暂停全部；存量 null 保持关；显式 true 才注入
             longTermMemoryEnabled =
-                ChatSettingsResolver.longTermMemoryEnabled(session, false)
+                ChatSettingsResolver.longTermMemoryRuntimeEnabled(
+                    session,
+                    settingsDao.getValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+                )
             val participantCharacterIds = session?.participantCharacterIds() ?: listOf(request.characterId)
             val participantById =
                 db.characterDao()

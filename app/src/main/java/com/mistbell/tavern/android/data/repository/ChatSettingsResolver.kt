@@ -11,6 +11,7 @@ import com.mistbell.tavern.android.data.local.entity.SessionEntity
  * 全局默认值的原始字符串解析也收敛于此（[globalDefaultContextTokens]），
  * SettingsRepository 与 PromptBuilder 等读取路径共用同一份实现，杜绝键解析的双源真相。
  */
+@Suppress("TooManyFunctions") // 解析入口按域分组（上下文/记忆默认开启/世界书/提示词模板），都是同一套 KV 解析
 object ChatSettingsResolver {
     const val CONTEXT_TOKEN_LIMIT_MIN = 1024
     const val CONTEXT_TOKEN_LIMIT_MAX = 1_000_000
@@ -33,11 +34,95 @@ object ChatSettingsResolver {
         session?.contextTokenLimit?.coerceIn(CONTEXT_TOKEN_LIMIT_MIN, CONTEXT_TOKEN_LIMIT_MAX)
             ?: globalDefaultTokens.coerceIn(CONTEXT_TOKEN_LIMIT_MIN, CONTEXT_TOKEN_LIMIT_MAX)
 
-    // 生效长期记忆开关：会话显式值优先，null（未设置）回落到全局默认（全局开关已删除，调用方传 false）
+    // 生效长期记忆开关：会话显式值优先，null（未设置）回落到全局默认
     fun longTermMemoryEnabled(
         session: SessionEntity?,
         globalDefaultEnabled: Boolean,
     ): Boolean = session?.enableLongTermMemory ?: globalDefaultEnabled
+
+    // ---- P4 默认开启与成本可见（docs/P4_SESSION_MEMORY_DEFAULT.md）----
+    //
+    // 键名一律引用本组常量。缺省视为开（raw != "0"）；显式写 "0" 是一键回退。
+    // 存量会话 enable_long_term_memory = null 仍视为关，避免把升级前的旧会话突然打开。
+
+    const val KEY_SESSION_MEMORY_DEFAULT_ON = "session_memory_default_on"
+    const val KEY_MEMORY_EXTRACTION_PROVIDER_ID = "memory_extraction_provider_id"
+    const val KEY_MEMORY_EXTRACTION_MODEL = "memory_extraction_model"
+
+    /** 开启处的成本说明（ROADMAP P4 第 3 项原文） */
+    const val SESSION_MEMORY_COST_COPY = "每 3 轮用你的模型整理一次，消耗少量 token"
+
+    /** 存量未开启的会话超过该楼数提示一次 */
+    const val FLOOR_MEMORY_PROMPT_THRESHOLD = 60
+
+    /** settings KV 原始值 → 新会话默认开记忆 / 运行时总闸：缺省开，仅 "0" 为关 */
+    fun sessionMemoryDefaultOn(raw: String?): Boolean = raw != "0"
+
+    /**
+     * 新会话写入的显式开关：调用方已选定则尊重；未选定则跟随 [sessionMemoryDefaultOn]。
+     * 新会话不再写 null，以免日后改全局默认时把「当时未选」的会话一起翻过来。
+     */
+    fun newSessionLongTermMemory(
+        explicit: Boolean?,
+        defaultOnRaw: String?,
+    ): Boolean = explicit ?: sessionMemoryDefaultOn(defaultOnRaw)
+
+    /**
+     * 运行时是否真正抽取/注入：全局 "0" 一键暂停全部会话；否则只有会话显式 true 才开。
+     * null 存量会话保持关闭。
+     */
+    fun longTermMemoryRuntimeEnabled(
+        session: SessionEntity?,
+        defaultOnRaw: String?,
+    ): Boolean = longTermMemoryRuntimeEnabled(session?.enableLongTermMemory, sessionMemoryDefaultOn(defaultOnRaw))
+
+    fun longTermMemoryRuntimeEnabled(
+        sessionLtm: Boolean?,
+        defaultOn: Boolean,
+    ): Boolean = defaultOn && sessionLtm == true
+
+    /** 超过 60 楼的一次性提示键（每会话一条） */
+    fun floorMemoryPromptKey(sessionId: String): String = "ltm_floor_prompted:$sessionId"
+
+    /**
+     * 存量会话（从未选定开关，值为 null）超过阈值、全局未回退、且尚未提示过 → 弹一次。
+     * 用户已经开或关过的会话不再打扰。
+     */
+    fun shouldPromptFloorMemory(
+        messageCount: Int,
+        sessionLtm: Boolean?,
+        defaultOn: Boolean,
+        alreadyPrompted: Boolean,
+    ): Boolean =
+        defaultOn &&
+            !alreadyPrompted &&
+            sessionLtm == null &&
+            messageCount >= FLOOR_MEMORY_PROMPT_THRESHOLD
+
+    /** 抽取用 API 配置 id：空白 = 跟随会话所用配置 */
+    fun memoryExtractionProviderId(raw: String?): String = raw?.trim().orEmpty()
+
+    /** 抽取模型覆盖：空白 = 用该配置自己的模型 */
+    fun memoryExtractionModel(raw: String?): String = raw?.trim().orEmpty()
+
+    /**
+     * 抽取配置查找顺序：单独指定的便宜配置 → 会话配置。去空白、去重、去掉空串。
+     * 调用方按序 getById，都没有再回落 api_configs 默认行。
+     */
+    fun extractionProviderLookupOrder(
+        extractionProviderId: String,
+        sessionProviderId: String,
+    ): List<String> =
+        listOf(extractionProviderId, sessionProviderId)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    /** 有覆盖模型就用覆盖，否则用配置自带模型 */
+    fun applyExtractionModel(
+        baseModel: String,
+        overrideModel: String,
+    ): String = overrideModel.trim().ifEmpty { baseModel }
 
     // ---- S2 向量记忆召回设置（纯全局行为项，无会话覆盖） ----
 

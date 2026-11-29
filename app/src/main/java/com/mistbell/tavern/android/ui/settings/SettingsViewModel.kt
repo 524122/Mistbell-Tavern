@@ -16,6 +16,13 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
+/** 设置页抽取模型下拉的投影，不把 API 配置实体暴露给组合层 */
+data class MemoryExtractionConfigOption(
+    val id: String,
+    val name: String,
+    val model: String,
+)
+
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         // stateIn 订阅超时：与全仓 ViewModel 的 WhileSubscribed(5000) 同值，收敛为具名常量
@@ -209,6 +216,46 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _defaultContextTokens = MutableStateFlow(4096)
     val defaultContextTokens: StateFlow<Int> = _defaultContextTokens
+
+    val sessionMemoryDefaultOn: StateFlow<Boolean> =
+        db.settingsDao()
+            .observeValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON)
+            .map { ChatSettingsResolver.sessionMemoryDefaultOn(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIBE_TIMEOUT_MS), true)
+
+    val memoryExtractionProviderId: StateFlow<String> =
+        observeTextSetting(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_PROVIDER_ID)
+
+    val memoryExtractionModel: StateFlow<String> =
+        observeTextSetting(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_MODEL)
+
+    val memoryExtractionConfigOptions: StateFlow<List<MemoryExtractionConfigOption>> =
+        db.apiConfigDao()
+            .observeAll()
+            .map { configs ->
+                configs.map { MemoryExtractionConfigOption(id = it.id, name = it.name, model = it.model) }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SUBSCRIBE_TIMEOUT_MS), emptyList())
+
+    fun setSessionMemoryDefaultOn(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.upsertValue(
+                ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON,
+                if (enabled) "1" else "0",
+            )
+            if (!enabled) {
+                getApplication<TavernApplication>().container.pendingExtractionStore.discardAll()
+            }
+        }
+    }
+
+    fun setMemoryExtractionProviderId(id: String) {
+        saveTextSettingQuietly(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_PROVIDER_ID, id)
+    }
+
+    fun setMemoryExtractionModel(model: String) {
+        saveTextSettingQuietly(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_MODEL, model)
+    }
 
     init {
         loadLlmConfig()

@@ -179,6 +179,18 @@ class PendingExtractionStore(
         }
     }
 
+    /** 一键回退：丢掉全部待发与在途批次，避免关掉记忆后仍发出抽取请求 */
+    fun discardAll() {
+        awaitGate()
+        synchronized(lock) {
+            ensureLoaded()
+            if (buffers.isEmpty() && inflight.isEmpty()) return
+            buffers.clear()
+            inflight.clear()
+            persist()
+        }
+    }
+
     /** 消息被撤销/回退/重生覆盖后修剪：凡引用了已不存在消息的轮次整轮剔除 */
     fun prune(
         sessionId: String,

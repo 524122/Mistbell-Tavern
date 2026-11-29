@@ -28,8 +28,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mistbell.tavern.android.data.repository.ChatSettingsResolver
 import com.mistbell.tavern.android.ui.common.ModernDivider
 import com.mistbell.tavern.android.ui.common.ModernSettingsGroup
 import com.mistbell.tavern.android.ui.common.ModernSettingsItem
@@ -288,12 +291,128 @@ private fun ModelParamsEntrySection(onNavigateToModelParams: () -> Unit) {
 /**
  * 对话设置区域
  */
-@Suppress("FunctionNaming") // Compose 组件按官方约定 PascalCase 命名
+@OptIn(ExperimentalMaterial3Api::class)
+@Suppress("FunctionNaming", "LongMethod") // Compose 组件按官方约定 PascalCase 命名；本区含默认记忆与抽取模型
 @Composable
 private fun ConversationSettingsSection(viewModel: SettingsViewModel) {
     val defaultContextTokens by viewModel.defaultContextTokens.collectAsState()
+    val sessionMemoryDefaultOn by viewModel.sessionMemoryDefaultOn.collectAsState()
+    val memoryExtractionProviderId by viewModel.memoryExtractionProviderId.collectAsState()
+    val memoryExtractionModel by viewModel.memoryExtractionModel.collectAsState()
+    val extractionConfigOptions by viewModel.memoryExtractionConfigOptions.collectAsState()
+    var extractionProviderExpanded by remember { mutableStateOf(false) }
+    val selectedExtractionName =
+        extractionConfigOptions.find { it.id == memoryExtractionProviderId }?.name ?: "跟随对话所用配置"
 
     ModernSettingsGroup(title = "💬 对话设置") {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "新会话默认开启会话记忆",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text =
+                        ChatSettingsResolver.SESSION_MEMORY_COST_COPY +
+                            "。关闭即暂停全部会话记忆，可随时恢复。升级前已有的会话保持关闭，超过 60 楼会提示一次。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = sessionMemoryDefaultOn,
+                onCheckedChange = { viewModel.setSessionMemoryDefaultOn(it) },
+            )
+        }
+
+        ModernDivider()
+
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "记忆抽取模型",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "可单独指定更便宜的配置与模型；留空则用这场对话的模型",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ExposedDropdownMenuBox(
+                expanded = extractionProviderExpanded,
+                onExpandedChange = { extractionProviderExpanded = it },
+            ) {
+                OutlinedTextField(
+                    value = selectedExtractionName,
+                    onValueChange = {},
+                    readOnly = true,
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .menuAnchor(),
+                    trailingIcon = {
+                        ExposedDropdownMenuDefaults.TrailingIcon(expanded = extractionProviderExpanded)
+                    },
+                    colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+                )
+                ExposedDropdownMenu(
+                    expanded = extractionProviderExpanded,
+                    onDismissRequest = { extractionProviderExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("跟随对话所用配置") },
+                        onClick = {
+                            viewModel.setMemoryExtractionProviderId("")
+                            extractionProviderExpanded = false
+                        },
+                    )
+                    extractionConfigOptions.forEach { config ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(config.name, fontWeight = FontWeight.Medium)
+                                    if (config.model.isNotBlank()) {
+                                        Text(
+                                            "模型: ${config.model}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            },
+                            onClick = {
+                                viewModel.setMemoryExtractionProviderId(config.id)
+                                extractionProviderExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = memoryExtractionModel,
+                onValueChange = { viewModel.setMemoryExtractionModel(it) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("抽取模型（可留空）") },
+                placeholder = { Text("用该配置自己的模型") },
+                singleLine = true,
+            )
+        }
+
+        ModernDivider()
+
         // 上下文长度：新会话的默认上下文 token 预算（与会话级设置共用同一组预设档位）
         Column(
             modifier =

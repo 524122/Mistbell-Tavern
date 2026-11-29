@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mistbell.tavern.android.data.repository.ChatSettingsResolver
 import com.mistbell.tavern.android.data.theme.resolved
 import com.mistbell.tavern.android.ui.common.rememberBitmap
 import com.mistbell.tavern.android.ui.common.rememberFileBitmap
@@ -360,6 +361,7 @@ fun ChatScreen(
     // （清单只进内存：切会话清空，进程重启后旧消息不再显示标记）
     val injectedMemories by viewModel.injectedMemories.collectAsStateWithLifecycle()
     val injectedMemoriesDetail by viewModel.injectedMemoriesDetail.collectAsStateWithLifecycle()
+    val showFloorMemoryPrompt by viewModel.floorMemoryPrompt.collectAsStateWithLifecycle()
 
     // “贴底”判定：derivedStateOf 只在最后可见项 index 跨过阈值时才触发重组
     val atBottom by remember {
@@ -1100,6 +1102,26 @@ fun ChatScreen(
 
     // 「记得 N 件」注入明细弹层（记忆可见 v0）：本轮注入的结构化记忆可编辑/可忘记，
     // 召回的早先对话只读；「进入记忆管理」由宿主层导航（不经 ui → navigation 依赖）
+    if (showFloorMemoryPrompt) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissFloorMemoryPrompt() },
+            title = { Text("要开启会话记忆吗？") },
+            text = {
+                Text(
+                    "这场对话已经超过 ${ChatSettingsResolver.FLOOR_MEMORY_PROMPT_THRESHOLD} 楼。" +
+                        ChatSettingsResolver.SESSION_MEMORY_COST_COPY +
+                        "。现有内容不会自动补记。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.acceptFloorMemoryPrompt() }) { Text("开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissFloorMemoryPrompt() }) { Text("暂不") }
+            },
+        )
+    }
+
     injectedMemoriesDetail?.let { detail ->
         InjectedMemoriesSheet(
             detail = detail,

@@ -31,8 +31,8 @@ import com.mistbell.tavern.android.data.model.UiMode
  * - [showExperimentalFeatures]：「🔬 实验性功能」整组（含 HTML 界面开关）。
  *
  * 恒可见（不设字段，与模式无关——「照常执行」或与执行无关的入口）：API 连接、模型参数、
- * 对话设置（默认上下文长度）、外观与主题、快捷回复、数据备份、会话记忆开关与记忆管理入口、
- * 界面模式本身、关于。可见性表的单测见 UserModeConfigVisibilityTest。
+ * 对话设置（默认上下文长度、新会话默认记忆、抽取模型）、外观与主题、快捷回复、数据备份、
+ * 会话记忆开关与记忆管理入口、界面模式本身、关于。可见性表的单测见 UserModeConfigVisibilityTest。
  */
 data class UserModeConfig(
     val mode: UiMode,

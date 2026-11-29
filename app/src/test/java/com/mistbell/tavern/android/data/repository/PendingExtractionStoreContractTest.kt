@@ -58,6 +58,23 @@ class PendingExtractionStoreContractTest {
     )
 
     @Test
+    fun `discardAll 清掉全部会话的 pending 与 inflight`() {
+        val store = store()
+        enqueue(store, signedTurn(1), sessionId = "s1")
+        enqueue(store, signedTurn(1), sessionId = "s2")
+        val inflight = store.drainAll()
+        assertEquals(2, inflight.size)
+        enqueue(store, signedTurn(2), sessionId = "s3")
+
+        store.discardAll()
+
+        assertTrue(store().drainAll().isEmpty())
+        inflight.forEach { store().nack(it.batchId) }
+        assertTrue(store().drainAll().isEmpty())
+        assertEquals(0, store().bufferedSessionCount())
+    }
+
+    @Test
     fun `pending 和 inflight 同时存在时 discard 全清`() {
         val store = store()
         // inflight：攒批出队（drainAll）后未 ack

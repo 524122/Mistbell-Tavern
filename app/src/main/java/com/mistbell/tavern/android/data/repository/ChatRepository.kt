@@ -1172,7 +1172,7 @@ class ChatRepository(private val context: Context) {
             values,
         )
 
-    // null = 跟随全局默认（读取时解析）；显式值才会压过全局——建会话不再快照全局默认
+    // 未指定时按全局默认写入显式 true/false（P4 新会话默认开记忆）；调用方传入的显式值优先
     suspend fun createSession(
         ownerId: String,
         characterId: String,
@@ -1193,6 +1193,12 @@ class ChatRepository(private val context: Context) {
                     providerId
                 }
 
+            val resolvedLtm =
+                ChatSettingsResolver.newSessionLongTermMemory(
+                    enableLongTermMemory,
+                    db.settingsDao().getValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+                )
+
             val session =
                 SessionEntity(
                     id = sessionId,
@@ -1206,7 +1212,7 @@ class ChatRepository(private val context: Context) {
                     modelId = "",
                     worldBookId = worldBookId,
                     summaryJson = "",
-                    enableLongTermMemory = enableLongTermMemory,
+                    enableLongTermMemory = resolvedLtm,
                     participantCharacterIdsJson = SessionEntity.encodeParticipantCharacterIds(listOf(characterId)),
                 )
             db.sessionDao().upsert(session)
@@ -1666,13 +1672,8 @@ class ChatRepository(private val context: Context) {
                 // （开场白已经在创建会话时插入，不参与这里的逻辑）。
                 // 群聊 MVP：记忆提取仍归属主角色 characterId（按说话者 witness 分账是后续增强）
                 enqueueMemoryExtraction(
-                    // 全局默认记忆开关已删除：会话显式值优先，未设置即为关
-                    // （与 PromptBuilder 的注入判断同一解析器，防双源真相）
-                    enabled =
-                        ChatSettingsResolver.longTermMemoryEnabled(
-                            sessionAfterReply,
-                            false,
-                        ),
+                    // 与 PromptBuilder 同一运行时闸门：全局回退暂停全部；存量 null 保持关
+                    enabled = sessionMemoryRuntimeEnabled(sessionAfterReply),
                     providerId = sessionAfterReply.providerId,
                     userMessage = mode.userMessageForMemory,
                     assistantMessage = assistantMsg.content,
@@ -1961,7 +1962,7 @@ class ChatRepository(private val context: Context) {
      * 避免已删除会话在重启后重新生成长期记忆。
      */
     private suspend fun precheckExtractionBatch(batch: PendingExtractionBatch): BatchPrecheck {
-        val sessionExists = db.sessionDao().getById(batch.sessionId) != null
+        val session = db.sessionDao().getById(batch.sessionId)
         val remainingMessageIds =
             db.messageDao()
                 .getBySession(batch.sessionId, batch.ownerId)
@@ -1973,9 +1974,15 @@ class ChatRepository(private val context: Context) {
             }
         val config = resolveExtractionConfig(batch.providerId)
         return when {
-            !sessionExists -> {
+            session == null -> {
                 // 批次出队后源会话已被删除：消息已经不存在，抽出来的记忆只会指向悬空 messageId
                 android.util.Log.d("ChatRepository", "会话 ${batch.sessionId} 已删除，跳过本批记忆抽取")
+                pendingExtractionStore.ack(batch.batchId)
+                BatchPrecheck.Acked
+            }
+            !sessionMemoryRuntimeEnabled(session) -> {
+                // 关掉会话记忆或一键回退后，已攒下的批次不再发抽取请求（P2 遗留白花调用）
+                android.util.Log.d("ChatRepository", "会话 ${batch.sessionId} 记忆已关闭，丢弃本批抽取")
                 pendingExtractionStore.ack(batch.batchId)
                 BatchPrecheck.Acked
             }
@@ -2045,6 +2052,14 @@ class ChatRepository(private val context: Context) {
                 pendingExtractionStore.ack(batch.batchId)
                 return@withSessionLock SaveAttempt(null, emptyList())
             }
+            if (!sessionMemoryRuntimeEnabled(session)) {
+                android.util.Log.d(
+                    "ChatRepository",
+                    "抽取完成后会话 ${batch.sessionId} 记忆已关闭，丢弃本批 ${candidates.size} 条候选",
+                )
+                pendingExtractionStore.ack(batch.batchId)
+                return@withSessionLock SaveAttempt(null, emptyList())
+            }
 
             // 锁内版本复查：逐轮核对消息存在 + 内容签名与入队快照一致
             val liveMessages =
@@ -2097,14 +2112,33 @@ class ChatRepository(private val context: Context) {
             )
         }
 
-    // 解析记忆抽取用的 LLM 配置：会话指定配置 → api_configs 默认配置 → 活跃 LLM 配置兜底；都没有则返回 null（抽取跳过）
+    /** 运行时会话记忆是否开启：与 PromptBuilder 同一解析，防双源真相 */
+    private suspend fun sessionMemoryRuntimeEnabled(session: SessionEntity?): Boolean =
+        ChatSettingsResolver.longTermMemoryRuntimeEnabled(
+            session,
+            db.settingsDao().getValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+        )
+
+    // 解析记忆抽取用的 LLM 配置：单独指定的便宜配置 → 会话配置 → api_configs 默认 → 活跃 LLM 兜底
     private suspend fun resolveExtractionConfig(providerId: String): LlmConfig? {
         val dao = db.apiConfigDao()
-        val matched = if (providerId.isNotBlank()) dao.getById(providerId) else null
+        val settingsDao = db.settingsDao()
+        val extractionProviderId =
+            ChatSettingsResolver.memoryExtractionProviderId(
+                settingsDao.getValue(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_PROVIDER_ID),
+            )
+        val modelOverride =
+            ChatSettingsResolver.memoryExtractionModel(
+                settingsDao.getValue(ChatSettingsResolver.KEY_MEMORY_EXTRACTION_MODEL),
+            )
+        val lookupOrder =
+            ChatSettingsResolver.extractionProviderLookupOrder(extractionProviderId, providerId)
+        val matched = lookupOrder.firstNotNullOfOrNull { id -> dao.getById(id) }
         val fallback = matched ?: dao.getDefault()
         if (fallback != null) {
             android.util.Log.d("ChatRepository", "Memory extraction using config: ${fallback.name}")
-            return settingsRepo.getLlmConfig(fallback)
+            val config = settingsRepo.getLlmConfig(fallback)
+            return config.copy(model = ChatSettingsResolver.applyExtractionModel(config.model, modelOverride))
         }
 
         val llmConfig = loadLlmConfig()
@@ -2114,7 +2148,7 @@ class ChatRepository(private val context: Context) {
             llmConfig.model.isNotBlank()
         ) {
             android.util.Log.i("ChatRepository", "Using active LLM config for memory extraction")
-            llmConfig
+            llmConfig.copy(model = ChatSettingsResolver.applyExtractionModel(llmConfig.model, modelOverride))
         } else {
             android.util.Log.w("ChatRepository", "No LLM configs available, memory extraction disabled")
             null

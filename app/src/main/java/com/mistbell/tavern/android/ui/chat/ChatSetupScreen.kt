@@ -24,6 +24,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mistbell.tavern.android.data.api.model.SESSION_MODE_CLASSIC
 import com.mistbell.tavern.android.data.api.model.SESSION_MODE_GROUP
+import com.mistbell.tavern.android.data.repository.ChatSettingsResolver
 import com.mistbell.tavern.android.ui.settings.TechnicalDetailFeature
 import com.mistbell.tavern.android.ui.settings.toConfig
 import kotlinx.coroutines.launch
@@ -344,7 +345,7 @@ fun ChatSetupScreen(
                 }
             }
 
-            // 会话记忆三态：跟随全局 / 开启 / 关闭（默认跟随，建会话不快照全局默认）
+            // 会话记忆：新会话默认开；用户可在此关掉
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -362,7 +363,7 @@ fun ChatSetupScreen(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = "保存对话内容到会话记忆中",
+                            text = ChatSettingsResolver.SESSION_MEMORY_COST_COPY,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

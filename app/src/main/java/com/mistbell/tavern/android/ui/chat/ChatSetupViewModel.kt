@@ -80,9 +80,10 @@ class ChatSetupViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    // 长期记忆开关：true/false 显式设置；null（历史三态残留）按关处理
-    private val _enableLongTermMemory = MutableStateFlow<Boolean?>(null)
+    // 长期记忆开关：true/false 显式设置。初值按产品默认开，init 里再对齐全局回退。
+    private val _enableLongTermMemory = MutableStateFlow<Boolean?>(true)
     val enableLongTermMemory: StateFlow<Boolean?> = _enableLongTermMemory.asStateFlow()
+    private var userPickedLongTermMemory = false
 
     init {
         // 当角色选择变化时，自动更新世界书默认值（仅在用户未手动选择时）
@@ -91,6 +92,15 @@ class ChatSetupViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!hasUserSelectedWorldBook) {
                     _selectedWorldBookId.value = defaultId ?: ""
                 }
+            }
+        }
+        viewModelScope.launch {
+            val defaultOn =
+                ChatSettingsResolver.sessionMemoryDefaultOn(
+                    db.settingsDao().getValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+                )
+            if (!userPickedLongTermMemory) {
+                _enableLongTermMemory.value = defaultOn
             }
         }
     }
@@ -140,8 +150,9 @@ class ChatSetupViewModel(application: Application) : AndroidViewModel(applicatio
         _selectedWorldBookId.value = worldBookId
     }
 
-    // 三态设置：null = 清除覆盖、跟随全局默认；true/false = 显式写入
+    // 显式开/关；创建时写入具体值，不再留 null
     fun setLongTermMemory(value: Boolean?) {
+        userPickedLongTermMemory = true
         _enableLongTermMemory.value = value
     }
 
@@ -201,8 +212,11 @@ class ChatSetupViewModel(application: Application) : AndroidViewModel(applicatio
                 isPinned = false,
                 pinnedAt = null,
                 isMuted = false,
-                // 长期记忆：null = 跟随全局（用户在创建页未显式选择时）；显式 true/false 才写入覆盖
-                enableLongTermMemory = _enableLongTermMemory.value,
+                enableLongTermMemory =
+                    ChatSettingsResolver.newSessionLongTermMemory(
+                        _enableLongTermMemory.value,
+                        db.settingsDao().getValue(ChatSettingsResolver.KEY_SESSION_MEMORY_DEFAULT_ON),
+                    ),
                 // 上下文长度：创建页无控件，一律留 null 跟随全局默认
                 participantCharacterIdsJson = SessionEntity.encodeParticipantCharacterIds(characterIds),
                 // 聊天模式：classic | group（v17 迁移列，NOT NULL DEFAULT 'classic'）；

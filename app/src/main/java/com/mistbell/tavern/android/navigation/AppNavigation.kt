@@ -327,8 +327,15 @@ fun AppNavigation(chatViewModel: ChatViewModel? = null) {
                                         isPinned = false,
                                         pinnedAt = null,
                                         isMuted = false,
-                                        // 长期记忆 / 上下文长度：不快照全局默认，留 null = 跟随全局
-                                        // （读取时经 ChatSettingsResolver 解析，全局默认改动对存量会话生效）
+                                        enableLongTermMemory =
+                                            com.mistbell.tavern.android.data.repository.ChatSettingsResolver
+                                                .newSessionLongTermMemory(
+                                                    null,
+                                                    db.settingsDao().getValue(
+                                                        com.mistbell.tavern.android.data.repository.ChatSettingsResolver
+                                                            .KEY_SESSION_MEMORY_DEFAULT_ON,
+                                                    ),
+                                                ),
                                     )
                                 db.sessionDao().upsert(session)
 

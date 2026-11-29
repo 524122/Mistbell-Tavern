@@ -108,6 +108,124 @@ class ChatSettingsResolverTest {
         assertTrue(ChatSettingsResolver.longTermMemoryEnabled(null, true))
     }
 
+    @Test
+    fun `新会话默认开记忆缺省为开_仅0为关`() {
+        assertTrue(ChatSettingsResolver.sessionMemoryDefaultOn(null))
+        assertTrue(ChatSettingsResolver.sessionMemoryDefaultOn(""))
+        assertTrue(ChatSettingsResolver.sessionMemoryDefaultOn("1"))
+        assertFalse(ChatSettingsResolver.sessionMemoryDefaultOn("0"))
+    }
+
+    @Test
+    fun `新会话未指定时跟随全局默认_显式值压过默认`() {
+        assertTrue(ChatSettingsResolver.newSessionLongTermMemory(null, null))
+        assertFalse(ChatSettingsResolver.newSessionLongTermMemory(null, "0"))
+        assertTrue(ChatSettingsResolver.newSessionLongTermMemory(true, "0"))
+        assertFalse(ChatSettingsResolver.newSessionLongTermMemory(false, null))
+    }
+
+    @Test
+    fun `运行时一键回退暂停全部会话_存量null保持关闭`() {
+        assertFalse(
+            ChatSettingsResolver.longTermMemoryRuntimeEnabled(session(ltm = true), "0"),
+        )
+        assertTrue(
+            ChatSettingsResolver.longTermMemoryRuntimeEnabled(session(ltm = true), null),
+        )
+        assertFalse(
+            ChatSettingsResolver.longTermMemoryRuntimeEnabled(session(ltm = null), null),
+        )
+        assertFalse(
+            ChatSettingsResolver.longTermMemoryRuntimeEnabled(session(ltm = false), null),
+        )
+        assertFalse(ChatSettingsResolver.longTermMemoryRuntimeEnabled(null as Boolean?, true))
+        assertTrue(ChatSettingsResolver.longTermMemoryRuntimeEnabled(true, true))
+    }
+
+    @Test
+    fun `超过六十楼只提示从未选定开关且未提示过的存量会话`() {
+        assertFalse(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 59,
+                sessionLtm = null,
+                defaultOn = true,
+                alreadyPrompted = false,
+            ),
+        )
+        assertTrue(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 60,
+                sessionLtm = null,
+                defaultOn = true,
+                alreadyPrompted = false,
+            ),
+        )
+        assertFalse(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 60,
+                sessionLtm = false,
+                defaultOn = true,
+                alreadyPrompted = false,
+            ),
+        )
+        assertFalse(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 60,
+                sessionLtm = true,
+                defaultOn = true,
+                alreadyPrompted = false,
+            ),
+        )
+        assertFalse(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 60,
+                sessionLtm = null,
+                defaultOn = false,
+                alreadyPrompted = false,
+            ),
+        )
+        assertFalse(
+            ChatSettingsResolver.shouldPromptFloorMemory(
+                messageCount = 60,
+                sessionLtm = null,
+                defaultOn = true,
+                alreadyPrompted = true,
+            ),
+        )
+        assertEquals(
+            "ltm_floor_prompted:s1",
+            ChatSettingsResolver.floorMemoryPromptKey("s1"),
+        )
+    }
+
+    @Test
+    fun `抽取配置查找顺序为指定配置再会话配置_空白去重`() {
+        assertEquals(
+            listOf("cheap", "session"),
+            ChatSettingsResolver.extractionProviderLookupOrder("cheap", "session"),
+        )
+        assertEquals(
+            listOf("session"),
+            ChatSettingsResolver.extractionProviderLookupOrder("", "session"),
+        )
+        assertEquals(
+            listOf("cheap"),
+            ChatSettingsResolver.extractionProviderLookupOrder("cheap", ""),
+        )
+        assertEquals(
+            listOf("same"),
+            ChatSettingsResolver.extractionProviderLookupOrder("same", "same"),
+        )
+        assertEquals(
+            listOf("cheap", "session"),
+            ChatSettingsResolver.extractionProviderLookupOrder("  cheap  ", " session "),
+        )
+        assertEquals("mini", ChatSettingsResolver.applyExtractionModel("gpt-4", "mini"))
+        assertEquals("gpt-4", ChatSettingsResolver.applyExtractionModel("gpt-4", "  "))
+        assertEquals("", ChatSettingsResolver.memoryExtractionProviderId("  "))
+        assertEquals("p1", ChatSettingsResolver.memoryExtractionProviderId(" p1 "))
+    }
+
     // ---- S2 向量记忆召回设置 ----
 
     @Test

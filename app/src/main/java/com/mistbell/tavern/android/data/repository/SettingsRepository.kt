@@ -150,6 +150,16 @@ class SettingsRepository {
             ChatSettingsResolver.globalDefaultContextTokens(db.settingsDao().getValue("default_context_tokens"))
         }
 
+    /** 通用 KV 写入（聊天页 60 楼提示等不经设置页的键） */
+    suspend fun upsertValue(
+        key: String,
+        value: String,
+    ) = withContext(Dispatchers.IO) {
+        db.settingsDao().upsert(
+            com.mistbell.tavern.android.data.local.entity.SettingsEntity(key, value),
+        )
+    }
+
     // --- 主题渲染引擎（M4/M6，THEME_FRAMEWORK_DESIGN.md §7 总开关）---
 
     /**

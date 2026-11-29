@@ -12,8 +12,9 @@
 ## [Unreleased]
 
 ### Added
+- P4 默认开启与成本可见：新会话未指定时写入显式开会话记忆；开启处写明「每 3 轮用你的模型整理一次，消耗少量 token」。可单独指定更便宜的抽取配置与模型。升级前 `enable_long_term_memory = null` 的会话保持关闭，超过 60 楼提示一次。设置里「新会话默认开启会话记忆」关掉即一键暂停全部会话记忆，并丢掉已攒下的抽取批次。见 `docs/P4_SESSION_MEMORY_DEFAULT.md`。
 - P3 通用层去产品化：HTML 宿主层触摸穿透选择器与产品接口域名不再写死在通用层。扩展包清单新增 `htmlHostSelectors` / `htmlHostFullscreenSelectors`（缺省空表，存量包照常解析；非法选择器整包拒绝）。内置 `tavernhelper-compat` 升到 1.1.0，迁入原先写死的 `cx-` 选择器与两个 `network:<host>` 域，随包启停生效。`HtmlHostSelectorsProvider` 快照驱动壳文档拼装；网络白名单只认已启用扩展的授权域。设置里 HTML 界面开关文案与沙箱实际策略对齐。
-- 事实生命周期的第一刀（P4，见 `docs/P4_FACT_LIFECYCLE.md`）：`structured_memory` 升到 v40，增加 `status` / `fact_key` / `superseded_by` / `edit_locked`。抽取对同一主体、同一可变关系、取值不同的未锁定旧条作废，重述不新增，`told_user` / `has_item` / `promised` 等可多值关系并存，用户写过或改过的条目锁定。提示词与记忆列表只取 `active`。被作废的摘要向量改为删除。新会话仍默认关闭记忆。
+- 事实生命周期的第一刀（P4，见 `docs/P4_FACT_LIFECYCLE.md`）：`structured_memory` 升到 v40，增加 `status` / `fact_key` / `superseded_by` / `edit_locked`。抽取对同一主体、同一可变关系、取值不同的未锁定旧条作废，重述不新增，`told_user` / `has_item` / `promised` 等可多值关系并存，用户写过或改过的条目锁定。提示词与记忆列表只取 `active`。被作废的摘要向量改为删除。
 - P4 单条来源：抽取对话按 `[轮 N]` 标注，triplet 可带 `sourceTurn`；对得上的事实只写入该轮 `related_message_ids`，缺字段或越界回落整批。记忆管理页显示「来自第 N 楼」并可跳回该消息。ORACLE 合成输出带轮次。
 - P4 来源失效与召回排除：消息删除/回退/重生后，来源 id 全部不在的自动记忆标成 `invalid`。被取代事实的精确来源楼（一轮 1–2 条 id）从向量/词法往事回响里拿掉；整批回落不排除。
 - 首启三屏、内置角色与默认层措辞清扫（重新设计规划 P3 第 4 项，见 `docs/UI_MODE.md` 第 6 节）。首启三屏：欢迎 → 选一位角色 → 连接 AI，每屏都能跳过；酒馆导入退为选角色页的次要按钮「导入已有角色」。内置角色四位：阿莉雅、凯尔、沈青梧（民国水乡的修表匠）与程野（山巅气象站观测员），后两位是新增的，开场白预埋了可核对、可被记住的细节。全新安装选了角色就四位全部落库，没选不写任何数据；老用户升级不自动写入，可从角色 Tab 顶栏的「添加内置角色」补齐。默认层（全新安装、简洁模式下前几分钟能走到的界面）的酒馆术语清扫九处：首屏不再以「导入 SillyTavern 生态的角色卡」开头，聊天空态的按钮改成「导入角色或聊天记录…」等。`DefaultLayerWordingGuardTest` 守护默认层源文件的字符串字面量与内置卡资产里不出现酒馆术语。

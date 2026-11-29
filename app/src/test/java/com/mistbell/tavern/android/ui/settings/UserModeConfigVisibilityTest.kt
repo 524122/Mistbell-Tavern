@@ -58,7 +58,7 @@ class UserModeConfigVisibilityTest {
     }
 
     // ---- 恒可见项的书面记录：这些入口没有可见性字段，简洁模式也不隐藏 ----
-    // API 连接、模型参数、对话设置（默认上下文长度）、外观与主题、快捷回复、
+    // API 连接、模型参数、对话设置（默认上下文长度、新会话默认记忆、抽取模型）、外观与主题、快捷回复、
     // 数据备份、会话记忆开关与记忆管理入口、界面模式本身、关于——
     // 由 ModernSettingsScreen / ChatSettingsScreen 的布局保证（不在 AdvancedFeature /
     // TechnicalDetailFeature / ExperimentalFeature 包装器内），此处断言字段层面不存在对应开关。
