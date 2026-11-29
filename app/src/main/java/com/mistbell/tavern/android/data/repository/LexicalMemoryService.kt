@@ -40,6 +40,7 @@ class LexicalMemoryService(
     suspend fun searchRelevantHistory(
         window: RecallWindow,
         query: String,
+        extraExcludedIds: Set<String> = emptySet(),
     ): List<MessageEntity> =
         withContext(Dispatchers.IO) {
             // 防御性收口（不信任调用方装配的窗口）：ownerId / currentSessionId 为空 → 拒绝召回
@@ -64,7 +65,8 @@ class LexicalMemoryService(
             if (terms.isEmpty()) return@withContext emptyList()
 
             val excludedIds =
-                db.messageDao().latestIdsBySession(window.currentSessionId, window.ownerId, recentWindow)
+                db.messageDao().latestIdsBySession(window.currentSessionId, window.ownerId, recentWindow) +
+                    extraExcludedIds
 
             // 契约：固定 6 个词位，未用词位填充 "~~nomatch~~%"（LIKE 不匹配任何真实内容）
             val slots = List(6) { i -> terms.getOrNull(i) ?: NO_MATCH }

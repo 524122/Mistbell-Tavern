@@ -109,8 +109,7 @@ internal object FactLifecycle {
 
     /**
      * 自动记忆的来源消息全部不在了 → 失效。来源未知、用户锁定、非自动抽取，都不猜。
-     * 调用方尚未接入删除路径：`related_message_ids` 仍是整批，接早了会在删掉一批里
-     * 任意一条时什么都不做（要全部消失才失效），但面板还没有「失效」一栏。
+     * 精确来源（一轮 1–2 条 id）删光就失效；整批回落要这批 id 全没才失效。
      */
     fun losesValidity(
         sourceType: String,

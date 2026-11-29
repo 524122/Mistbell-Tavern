@@ -1,6 +1,9 @@
 package com.mistbell.tavern.android.eval.memory
 
 import android.content.ContextWrapper
+import android.content.SharedPreferences
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import androidx.room.InvalidationTracker
 import androidx.room.RoomDatabase
 import com.mistbell.tavern.android.data.local.AppDatabase
@@ -30,7 +33,6 @@ import com.mistbell.tavern.android.data.local.entity.StructuredMemoryEntity
 import com.mistbell.tavern.android.data.local.entity.VectorSyncOutboxEntity
 import com.mistbell.tavern.android.data.local.entity.WorldBookEntity
 import com.mistbell.tavern.android.data.local.entity.WorldBookEntryEntity
-import java.lang.reflect.Proxy
 import java.security.SecureRandom
 import java.util.concurrent.Executor
 
@@ -782,5 +784,36 @@ class FakeTavernDb {
         )
 }
 
-/** JVM 评测用的极小 Context（生产类只需要它的存在性，从不真正调用其方法） */
-internal class EvalContext : ContextWrapper(null)
+/**
+ * JVM 评测用的极小 Context。重生路径会走记忆链闸门（SharedPreferences 里的清零完成标记），
+ * 这里给一份内存 prefs：清零视为已完成，避免 ContextWrapper(null) 的 getSharedPreferences 空指针。
+ */
+internal class EvalContext : ContextWrapper(null) {
+    override fun getSharedPreferences(
+        name: String?,
+        mode: Int,
+    ): SharedPreferences {
+        val handler = { _: Any, method: Method, args: Array<out Any?>? ->
+            when (method.name) {
+                "getString" ->
+                    if (args?.getOrNull(0) == "session_memory_reset_v1_done") {
+                        "1"
+                    } else {
+                        args?.getOrNull(1)
+                    }
+                else ->
+                    when (method.returnType) {
+                        java.lang.Boolean::class.javaPrimitiveType -> false
+                        Int::class.javaPrimitiveType -> 0
+                        Long::class.javaPrimitiveType -> 0L
+                        else -> null
+                    }
+            }
+        }
+        return Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+            handler,
+        ) as SharedPreferences
+    }
+}

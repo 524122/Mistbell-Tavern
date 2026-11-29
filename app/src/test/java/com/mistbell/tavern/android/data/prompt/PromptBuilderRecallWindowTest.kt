@@ -136,6 +136,26 @@ class PromptBuilderRecallWindowTest {
     }
 
     @Test
+    fun `被取代事实的精确来源楼也从向量路剔除`() {
+        val dao = RecordingMessageDao(emptyList())
+        val results = listOf(hit("old-src"), hit("keep-other"))
+
+        val filter =
+            runBlocking {
+                PromptBuilder.prepareVectorHits(
+                    messageDao = dao.proxy,
+                    window = window,
+                    currentMessageId = null,
+                    searchResults = results,
+                    extraExcludedIds = setOf("old-src"),
+                )
+            }
+
+        assertEquals(listOf("keep-other"), filter.kept.map { it.messageId })
+        assertEquals(1, filter.droppedCount)
+    }
+
+    @Test
     fun `词法路与向量路用同一个N`() {
         val dao = RecordingMessageDao(recentIds)
 

@@ -7,6 +7,7 @@ import com.mistbell.tavern.android.TavernApplication
 import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.SourceType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactLifecycle
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.entity.StructuredMemoryEntity
 import com.mistbell.tavern.android.data.local.entity.VectorSyncOutboxEntity
@@ -288,6 +289,70 @@ class StructuredMemoryRepository(
                 followUps += markSupersededLocked(oldId, memoryId, memory.ownerId, sessionId)
             }
             memoryId to followUps
+        }
+    }
+
+    /**
+     * 来源消息全部不在的自动记忆标成 invalid，并安排删除摘要向量。
+     * 调用方已持会话锁。
+     */
+    internal suspend fun invalidateOrphanedMemoriesLocked(
+        ownerId: String,
+        sessionId: String,
+        liveMessageIds: Set<String>,
+    ): List<VectorFollowUp> {
+        awaitResetGate()
+        val followUps = mutableListOf<VectorFollowUp>()
+        for (entity in memoryDao.getByOwnerAndSession(ownerId, sessionId)) {
+            val memory = entity.toDomain()
+            if (memory.status != MemoryStatus.ACTIVE) continue
+            if (!FactLifecycle.losesValidity(
+                    sourceType = memory.sourceType,
+                    editLocked = memory.editLocked,
+                    relatedMessageIds = memory.relatedMessageIds,
+                    liveMessageIds = liveMessageIds,
+                )
+            ) {
+                continue
+            }
+            followUps += markInvalidLocked(entity.id, ownerId, sessionId)
+        }
+        return followUps
+    }
+
+    /**
+     * 把一条有效记忆标成 invalid，并安排删除它的摘要向量。
+     * 调用方已持会话锁。已不是 active 的行不再改。
+     */
+    internal suspend fun markInvalidLocked(
+        id: Long,
+        ownerId: String,
+        sessionId: String,
+    ): List<VectorFollowUp> {
+        awaitResetGate()
+        return db.withTransaction {
+            val existing = memoryDao.getById(id) ?: return@withTransaction emptyList()
+            check(existing.ownerId == ownerId && existing.sessionId == sessionId) {
+                "记忆 $id 归属 (${existing.ownerId}, ${existing.sessionId}) 与声明的 ($ownerId, $sessionId) 不一致，拒绝失效"
+            }
+            if (existing.status != MemoryStatus.ACTIVE) return@withTransaction emptyList()
+            memoryDao.update(
+                existing.copy(
+                    status = MemoryStatus.INVALID,
+                    updatedAt = Instant.now().toString(),
+                ),
+            )
+            memoryDao.ensureVectorRevision(id)
+            val written = requireNotNull(memoryDao.getById(id))
+            val operationId = outboxScheduler.enqueueSummary(written)
+            listOf(
+                VectorFollowUp.DeleteCopy(
+                    memoryId = written.id,
+                    revisionAtCommit = written.vectorRevision,
+                    lockSessionId = sessionId,
+                    operationId = operationId,
+                ),
+            )
         }
     }
 

@@ -68,6 +68,15 @@ class ChatRepository(private val context: Context) {
         MutableSharedFlow<InjectedMemoriesEvent>(extraBufferCapacity = DEFAULT_INJECTED_MEMORIES_BUFFER)
     val injectedMemoriesEvents: SharedFlow<InjectedMemoriesEvent> = _injectedMemoriesEvents
 
+    /** 锁内：来源消息全部不在的自动记忆标成 invalid。 */
+    private suspend fun invalidateOrphanedMemoriesLocked(
+        ownerId: String,
+        sessionId: String,
+    ): List<StructuredMemoryRepository.VectorFollowUp> {
+        val live = db.messageDao().idsBySession(sessionId, ownerId).toSet()
+        return structuredMemoryRepo.invalidateOrphanedMemoriesLocked(ownerId, sessionId, live)
+    }
+
     /**
      * 发布「本轮注入的记忆」事件（五个生成路径在回复成功落库后调用）。
      *
@@ -547,6 +556,11 @@ class ChatRepository(private val context: Context) {
             deletedMessageId?.let { deleteMessageVectors(it) }
             val remainingIds = db.messageDao().getBySession(sessionId, ownerId).first().mapTo(HashSet()) { it.id }
             prunePendingExtractionTurns(sessionId, remainingIds)
+            val followUps =
+                SessionMutationLocks.withSessionLock(sessionId) {
+                    invalidateOrphanedMemoriesLocked(ownerId, sessionId)
+                }
+            structuredMemoryRepo.runVectorFollowUps(followUps)
         }
     }
 
@@ -566,6 +580,11 @@ class ChatRepository(private val context: Context) {
                 }
                 messages.drop(idx + 1).forEach { deleteMessageVectors(it.id) }
                 prunePendingExtractionTurns(sessionId, messages.take(idx + 1).mapTo(HashSet()) { it.id })
+                val followUps =
+                    SessionMutationLocks.withSessionLock(sessionId) {
+                        invalidateOrphanedMemoriesLocked(ownerId, sessionId)
+                    }
+                structuredMemoryRepo.runVectorFollowUps(followUps)
             }
         }
     }
@@ -666,6 +685,11 @@ class ChatRepository(private val context: Context) {
             val remainingIds =
                 db.messageDao().getBySession(sessionId, ownerId).first().mapTo(HashSet()) { it.id }
             prunePendingExtractionTurns(sessionId, remainingIds)
+            val followUps =
+                SessionMutationLocks.withSessionLock(sessionId) {
+                    invalidateOrphanedMemoriesLocked(ownerId, sessionId)
+                }
+            structuredMemoryRepo.runVectorFollowUps(followUps)
         }
     }
 
@@ -1425,6 +1449,11 @@ class ChatRepository(private val context: Context) {
                 }
             if (!persisted) return
             deleteMessageVectors(replaceFromMessageId)
+            val followUps =
+                SessionMutationLocks.withSessionLock(scope.sessionId) {
+                    invalidateOrphanedMemoriesLocked(scope.ownerId, scope.sessionId)
+                }
+            structuredMemoryRepo.runVectorFollowUps(followUps)
         } else {
             // 追加场景：锁内复查会话仍在才落库（慢生成期间会话可能已被删）
             val persisted =
@@ -1562,6 +1591,11 @@ class ChatRepository(private val context: Context) {
                         db.messageDao().getBySession(scope.sessionId, scope.ownerId).first()
                             .mapTo(HashSet()) { it.id }
                     prunePendingExtractionTurns(scope.sessionId, remainingIds)
+                    val followUps =
+                        SessionMutationLocks.withSessionLock(scope.sessionId) {
+                            invalidateOrphanedMemoriesLocked(scope.ownerId, scope.sessionId)
+                        }
+                    structuredMemoryRepo.runVectorFollowUps(followUps)
                 }
             }
             is ReplyTailMode.Append -> {
@@ -2141,9 +2175,18 @@ class ChatRepository(private val context: Context) {
         messageIds: List<String>,
     ): Int =
         withContext(Dispatchers.IO) {
-            deleteBridgeMessagesWithSessionLock(db, ownerId, characterId, sessionId, messageIds) { block ->
-                db.withTransaction { block() }
+            val deleted =
+                deleteBridgeMessagesWithSessionLock(db, ownerId, characterId, sessionId, messageIds) { block ->
+                    db.withTransaction { block() }
+                }
+            if (deleted > 0) {
+                val followUps =
+                    SessionMutationLocks.withSessionLock(sessionId) {
+                        invalidateOrphanedMemoriesLocked(ownerId, sessionId)
+                    }
+                structuredMemoryRepo.runVectorFollowUps(followUps)
             }
+            deleted
         }
 }
 

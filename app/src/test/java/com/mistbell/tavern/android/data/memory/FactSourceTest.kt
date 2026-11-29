@@ -63,6 +63,18 @@ class FactSourceTest {
     }
 
     @Test
+    fun `召回排除只拿精确来源楼，整批回落不动`() {
+        val precise = listOf("u2", "a2")
+        val wholeBatch = listOf("u1", "a1", "u2", "a2", "u3", "a3")
+        assertEquals(setOf("u2", "a2"), FactSource.recallExcludeMessageIds(listOf(precise)))
+        assertEquals(emptySet<String>(), FactSource.recallExcludeMessageIds(listOf(wholeBatch)))
+        assertEquals(
+            setOf("u1", "a1"),
+            FactSource.recallExcludeMessageIds(listOf(listOf("u1", "a1"), wholeBatch)),
+        )
+    }
+
+    @Test
     fun `sourceTurn 解析丢掉非正整数`() {
         assertEquals(3, FactSource.parseSourceTurn("3"))
         assertEquals(3, FactSource.parseSourceTurn(3))

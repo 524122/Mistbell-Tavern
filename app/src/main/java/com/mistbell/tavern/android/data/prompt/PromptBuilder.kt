@@ -3,8 +3,10 @@ package com.mistbell.tavern.android.data.prompt
 import com.mistbell.tavern.android.TavernApplication
 import com.mistbell.tavern.android.data.api.ChatMessage
 import com.mistbell.tavern.android.data.api.model.GroupChatContext
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.MemoryType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactSource
 import com.mistbell.tavern.android.data.api.model.truncateMemoryContent
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.dao.MessageDao
@@ -1967,7 +1969,7 @@ object PromptBuilder {
             if (vectorMemoryService.available) {
                 hybridRecallBlock(db, query, window, injectedContents, vectorMemoryService)
             } else {
-                lexicalRecallBlock(query, window)
+                lexicalRecallBlock(db, query, window)
             }
         } catch (e: Exception) {
             android.util.Log.e("PromptBuilder", "Memory search failed: ${e.message}", e)
@@ -2020,17 +2022,23 @@ object PromptBuilder {
             )
         // 向量路候选先过近期窗口剔除（与词法路同一套排除），再进融合——
         // 过取倍数兜住被剔除的份额，候选数不塌（见 HYBRID_VECTOR_CANDIDATE_MULTIPLIER）
+        val supersededSourceIds = supersededSourceExcludeIds(db, window)
         val vectorPrep =
             prepareVectorHits(
                 messageDao = db.messageDao(),
                 window = window,
                 currentMessageId = query.currentMessageId,
                 searchResults = outcome.results,
+                extraExcludedIds = supersededSourceIds,
             )
         val lexicalStartedAt = System.nanoTime()
         val lexicalItems =
             LexicalMemoryService(TavernApplication.instance)
-                .searchRelevantHistory(window = window, query = query.userMessage)
+                .searchRelevantHistory(
+                    window = window,
+                    query = query.userMessage,
+                    extraExcludedIds = supersededSourceIds,
+                )
         val lexicalLatencyMs = (System.nanoTime() - lexicalStartedAt) / NANOS_PER_MILLISECOND
 
         // 阈值不再在这里预先过滤：RecallRanker 需要看到低于阈值的向量候选——
@@ -2096,6 +2104,20 @@ object PromptBuilder {
         )
     }
 
+    /** 被取代事实的精确来源楼：从往事回响里拿掉，整批回落的 id 表不碰。 */
+    private suspend fun supersededSourceExcludeIds(
+        db: AppDatabase,
+        window: RecallWindow,
+    ): Set<String> {
+        if (window.ownerId.isBlank() || window.currentSessionId.isBlank()) return emptySet()
+        return FactSource.recallExcludeMessageIds(
+            db.structuredMemoryDao()
+                .getByOwnerAndSession(window.ownerId, window.currentSessionId)
+                .filter { it.status == MemoryStatus.SUPERSEDED }
+                .map { it.toDomain().relatedMessageIds },
+        )
+    }
+
     /** 向量路候选过近期窗口剔除后的产物：进入融合的候选 + 因近期窗口被剔除的条数（诊断观测） */
     internal data class VectorRecallWindowFilter(
         val kept: List<RecallRanker.RecallCandidate>,
@@ -2124,6 +2146,7 @@ object PromptBuilder {
         window: RecallWindow,
         currentMessageId: String?,
         searchResults: List<VectorStore.SearchResult>,
+        extraExcludedIds: Set<String> = emptySet(),
     ): VectorRecallWindowFilter {
         val excludedIds =
             messageDao
@@ -2132,7 +2155,8 @@ object PromptBuilder {
                     ownerId = window.ownerId,
                     limit = LexicalMemoryService.RECENT_WINDOW,
                 ).toSet() +
-                setOfNotNull(currentMessageId?.takeIf { it.isNotBlank() })
+                setOfNotNull(currentMessageId?.takeIf { it.isNotBlank() }) +
+                extraExcludedIds
         val kept = searchResults.map { it.toRecallCandidate() }.filter { it.messageId !in excludedIds }
         return VectorRecallWindowFilter(kept = kept, droppedCount = searchResults.size - kept.size)
     }
@@ -2164,6 +2188,7 @@ object PromptBuilder {
         }
 
     private suspend fun lexicalRecallBlock(
+        db: AppDatabase,
         query: MemoryRecallQuery,
         window: RecallWindow,
     ): RecallOutcome {
@@ -2174,6 +2199,7 @@ object PromptBuilder {
             lexical.searchRelevantHistory(
                 window = window,
                 query = query.userMessage,
+                extraExcludedIds = supersededSourceExcludeIds(db, window),
             )
         val lexicalLatencyMs = (System.nanoTime() - startedAt) / NANOS_PER_MILLISECOND
         val diagnostics =

@@ -10,6 +10,9 @@ package com.mistbell.tavern.android.data.memory
  * 楼层号是会话消息按时间序的 1-based 下标（开场白是第 1 楼），给记忆项「来自第 N 楼」。
  */
 internal object FactSource {
+    /** 一轮抽取的消息 id 上限（用户楼 + 助手楼）。超过即视为整批回落，不拿来排除召回。 */
+    const val PRECISE_SOURCE_MAX_IDS = 2
+
     fun turnHeading(indexFromOne: Int): String = "[轮 $indexFromOne]"
 
     fun labeledDialogue(turnBodies: List<String>): String =
@@ -53,4 +56,16 @@ internal object FactSource {
     }
 
     fun floorLabel(floor: Int?): String? = floor?.takeIf { it > 0 }?.let { "来自第 ${it} 楼" }
+
+    /**
+     * 被取代事实的来源楼，从往事回响里拿掉。
+     *
+     * 只认「一条轮次」那么短的 id 表（1 或 2 条：用户楼 ± 助手楼）。整批回落通常是
+     * 6 个 id，排除会把同批里还有效的事实原文一起藏掉，所以不碰。
+     */
+    fun recallExcludeMessageIds(relatedIdLists: List<List<String>>): Set<String> =
+        relatedIdLists
+            .filter { it.size in 1..PRECISE_SOURCE_MAX_IDS }
+            .flatten()
+            .toSet()
 }
