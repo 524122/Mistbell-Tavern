@@ -341,14 +341,41 @@ class ExtensionPackRepositoryTest {
 
     // ---- 内置包种子（P2）----
 
-    /** 内置 tavernhelper-compat 包的 assets 文件组（镜像真实制品形态） */
+    /** 内置 tavernhelper-compat 包的 assets 文件组（镜像真实制品形态：1.1.0 起声明网络域与宿主层选择器） */
     private fun builtinFiles(facade: String = "window.TavernHelper = {};"): Map<String, String> =
         mapOf(
+            "manifest.json" to builtinManifestV2,
+            "facade.js" to facade,
+        )
+
+    private val builtinManifestV2 =
+        """
+        {"id":"tavernhelper-compat","name":"TavernHelper 兼容层","author":"Mistbell",
+         "version":"1.1.0","type":"extension","provides":["facade:tavernhelper"],
+         "permissions":["messages:read","messages:write","generation:control","variables",
+           "events:subscribe","prompt:inject","reply:process",
+           "network:cangxuan-workshop.cangxuanjie.workers.dev",
+           "network:cangxuan-forum.cangxuanjie.workers.dev"],
+         "htmlHostSelectors":["#cx-floating-status-root","#cx-workshop-cf-root"],
+         "htmlHostFullscreenSelectors":[
+           "#cx-floating-status-root.is-open #cx-floating-status-panel",
+           ".cx-char-modal",".cx-modal",".cx-detail-page",
+           ".cx-workshop-cf-modal","#cx-workshop-cf-modal",
+           ".cx-workshop-cf-overlay","#cx-workshop-cf-overlay"],
+         "webviewPreload":"facade.js"}
+        """.trimIndent()
+
+    /** 升级前 1.0.0 制品（七个固定权限、无 network 域、无宿主层选择器——老安装的落库形态） */
+    private fun builtinFilesV1(facade: String = "window.TavernHelper = {};"): Map<String, String> =
+        mapOf(
             "manifest.json" to
-                """{"id":"tavernhelper-compat","name":"TavernHelper 兼容层","author":"Mistbell",""" +
-                """"version":"1.0.0","type":"extension","provides":["facade:tavernhelper"],""" +
-                """"permissions":["messages:read","messages:write","generation:control","variables",""" +
-                """"events:subscribe","prompt:inject","reply:process"],"webviewPreload":"facade.js"}""",
+                """
+                {"id":"tavernhelper-compat","name":"TavernHelper 兼容层","author":"Mistbell",
+                 "version":"1.0.0","type":"extension","provides":["facade:tavernhelper"],
+                 "permissions":["messages:read","messages:write","generation:control","variables",
+                   "events:subscribe","prompt:inject","reply:process"],
+                 "webviewPreload":"facade.js"}
+                """.trimIndent(),
             "facade.js" to facade,
         )
 
@@ -398,6 +425,64 @@ class ExtensionPackRepositoryTest {
                 File(ExtensionPackStore.packDir(filesDir, "tavernhelper-compat"), "facade.js")
                     .readText()
                     .contains("v: 2"),
+            )
+        }
+
+    @Test
+    fun `种子升级后新声明生效且用户停用与确认态不被覆盖`() =
+        runBlocking {
+            val repo = repo()
+            // 老安装：1.0.0（无 network 域、无宿主层选择器），用户手动停用了内置包
+            repo.seedBuiltinPack(BuiltinPackSeeder.zipOf(builtinFilesV1()))
+            repo.setEnabled("tavernhelper-compat", false)
+            assertFalse(dao.getById("tavernhelper-compat")!!.enabled)
+
+            // 新 APK 随包发布 1.1.0（新增 network 域与宿主层选择器），启动种子 REFRESH
+            val result = repo.seedBuiltinPack(BuiltinPackSeeder.zipOf(builtinFiles()))
+            assertNotNull(result)
+            assertEquals(ExtensionPackStore.PersistMode.UPDATE_CONTENT, result!!.mode)
+            val row = dao.getById("tavernhelper-compat")!!
+            assertFalse("升级不得把用户手动停用的包重新启用", row.enabled)
+            assertTrue("内置包确认态保持（不再重复弹确认）", row.permissionsConfirmed)
+            // 新声明已落库（permissions_json 整体刷新为 1.1.0 清单；选择器随落盘 manifest 生效）
+            assertEquals(
+                setOf(
+                    "messages:read",
+                    "messages:write",
+                    "generation:control",
+                    "variables",
+                    "events:subscribe",
+                    "prompt:inject",
+                    "reply:process",
+                    "network:cangxuan-workshop.cangxuanjie.workers.dev",
+                    "network:cangxuan-forum.cangxuanjie.workers.dev",
+                ),
+                ExtensionPackStore.decodePermissions(row.permissionsJson).toSet(),
+            )
+            val manifestOnDisk =
+                File(ExtensionPackStore.packDir(filesDir, "tavernhelper-compat"), "manifest.json").readText()
+            assertTrue(manifestOnDisk.contains("htmlHostSelectors"))
+
+            // 用户重新启用后，新 network 域随启用态立即进入生效集（提供者只认启用包）
+            repo.setEnabled("tavernhelper-compat", true)
+            assertTrue(dao.getById("tavernhelper-compat")!!.enabled)
+        }
+
+    @Test
+    fun `种子升级保留启用态 新声明即刻生效`() =
+        runBlocking {
+            val repo = repo()
+            repo.seedBuiltinPack(BuiltinPackSeeder.zipOf(builtinFilesV1()))
+            assertTrue(dao.getById("tavernhelper-compat")!!.enabled)
+
+            val result = repo.seedBuiltinPack(BuiltinPackSeeder.zipOf(builtinFiles()))
+            assertEquals(ExtensionPackStore.PersistMode.UPDATE_CONTENT, result!!.mode)
+            val row = dao.getById("tavernhelper-compat")!!
+            assertTrue("升级不得停用用户启用中的内置包", row.enabled)
+            assertTrue(row.permissionsConfirmed)
+            assertTrue(
+                ExtensionPackStore.decodePermissions(row.permissionsJson)
+                    .contains("network:cangxuan-workshop.cangxuanjie.workers.dev"),
             )
         }
 

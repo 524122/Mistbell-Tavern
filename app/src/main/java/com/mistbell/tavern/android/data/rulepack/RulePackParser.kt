@@ -1,5 +1,6 @@
 package com.mistbell.tavern.android.data.rulepack
 
+import com.mistbell.tavern.android.data.extensionpack.HtmlHostSelectorPolicy
 import com.mistbell.tavern.android.data.extensionpack.PermissionCatalog
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -59,6 +60,7 @@ object RulePackParser {
      * 解析 zip 字节流。坏包抛 IllegalArgumentException（中文消息，UI 直接展示）。
      *
      * 致命错误：缺 manifest、manifest 解析失败、id/type 不合法、未知权限、
+     * provides/宿主层选择器声明非法、
      * 声明的 JS 文件（script/webviewPreload/hostHooks）缺失/超限/含路径、路径穿越。
      * 非致命：内容文件解析失败/单条正则编译失败 → 跳过并记 warning，不拒整包。
      */
@@ -72,6 +74,7 @@ object RulePackParser {
         validateType(manifest)
         validatePermissions(manifest)
         validateProvides(manifest)
+        validateHostSelectors(manifest)
 
         val prompts = parseList<RulePackPrompt>(files[PROMPTS_FILE], PROMPTS_FILE, warnings)
         val regex =
@@ -258,6 +261,34 @@ object RulePackParser {
             require(PROVIDES_PATTERN.matches(name)) {
                 "扩展包非法：manifest.provides 声明了非法元素「$name」" +
                     "（格式：^[a-z0-9:._-]{1,64}$，如 facade:tavernhelper）"
+            }
+        }
+    }
+
+    /**
+     * 宿主层交互选择器校验（P3，可选字段；缺省不校验——存量包向后兼容不受影响）：
+     * 声明了即逐条过安全字符集白名单（HtmlHostSelectorPolicy），非法/超限直接拒整包
+     * ——这些字符串会被拼进宿主层壳 HTML 的脚本里，从源头拒绝注入面（从严，不给静默降级）。
+     */
+    private fun validateHostSelectors(manifest: RulePackManifest) {
+        validateSelectorField(manifest.htmlHostSelectors, "htmlHostSelectors")
+        validateSelectorField(manifest.htmlHostFullscreenSelectors, "htmlHostFullscreenSelectors")
+    }
+
+    private fun validateSelectorField(
+        selectors: List<String>,
+        field: String,
+    ) {
+        require(selectors.size <= HtmlHostSelectorPolicy.MAX_SELECTORS_PER_FIELD) {
+            "扩展包非法：manifest.$field 声明了 ${selectors.size} 条选择器，" +
+                "超过 ${HtmlHostSelectorPolicy.MAX_SELECTORS_PER_FIELD} 条上限"
+        }
+        selectors.forEach { raw ->
+            require(HtmlHostSelectorPolicy.isValid(raw)) {
+                "扩展包非法：manifest.$field 声明了非法选择器「$raw」" +
+                    "（仅允许 CSS 选择器安全字符集：字母/数字与 -_#. ,:()[]=*~+ 与空格，" +
+                    "单条 ≤${HtmlHostSelectorPolicy.MAX_SELECTOR_CHARS} 字符；" +
+                    "引号、反引号、尖括号、换行、反斜杠一律不允许）"
             }
         }
     }

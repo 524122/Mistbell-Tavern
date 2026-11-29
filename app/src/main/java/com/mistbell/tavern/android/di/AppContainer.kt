@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.mistbell.tavern.android.data.extensionpack.BuiltinPackSeeder
 import com.mistbell.tavern.android.data.extensionpack.ExtensionPreloadProvider
+import com.mistbell.tavern.android.data.extensionpack.HtmlHostSelectorsProvider
 import com.mistbell.tavern.android.data.extensionpack.NetworkAllowlistProvider
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.model.UiMode
@@ -344,6 +345,12 @@ class AppContainer(private val appContext: Context) {
         // P3 网络白名单数据驱动：预热扩展包授权网络域快照（WebView 装配的 CSP 拼装与
         // shouldAllowHttps 拦截判定同步读快照，主线程只读内存）。
         NetworkAllowlistProvider.start(daoProvider = { database.extensionPackDao() })
+        // P3 通用层去产品化：宿主层触摸穿透选择器快照（内置兼容包 manifest 声明，随包
+        // 启停/覆盖安装即时失效重算；HtmlHostLayer 装配壳文档时同步读快照，主线程只读内存）。
+        HtmlHostSelectorsProvider.start(
+            filesRoot = appContext.filesDir,
+            daoProvider = { database.extensionPackDao() },
+        )
     }
 
     /**

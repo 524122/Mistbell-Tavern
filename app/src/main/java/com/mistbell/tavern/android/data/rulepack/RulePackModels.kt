@@ -38,6 +38,16 @@ data class RulePackManifest(
     val webviewPreload: String? = null,
     /** 可选：zip 内宿主钩子 JS 文件名（≤256KB，沿用 MAX_SCRIPT_BYTES；P1 仅校验 + 落盘） */
     val hostHooks: String? = null,
+    /**
+     * 可交互区域选择器（P3 通用层去产品化，缺省即无声明，向后兼容）：命中元素的矩形上报为
+     * 可交互区（区域外触摸穿透回聊天区）。HTML 宿主层壳文档不再写死任何具体卡片的选择器——
+     * 已启用包经本字段与 [htmlHostFullscreenSelectors] 声明「可交互区域」，宿主层据此实现
+     * 触摸穿透（HtmlHostSelectorsProvider 快照）。元素为 CSS 选择器，仅允许安全字符集
+     * （HtmlHostSelectorPolicy 校验，非法导入拒）。
+     */
+    val htmlHostSelectors: List<String> = emptyList(),
+    /** 全屏模态选择器：任一命中元素可见即整层可交互（模态打开时触摸不穿透） */
+    val htmlHostFullscreenSelectors: List<String> = emptyList(),
 ) {
     companion object {
         const val TYPE_RULEPACK = "rulepack"

@@ -215,4 +215,75 @@ class RulePackParserTest {
             )
         }
     }
+
+    // ---- 宿主层交互声明（P3 通用层去产品化，可选字段）----
+
+    @Test
+    fun `无宿主层选择器字段的存量包照常解析（向后兼容）`() {
+        val bundle = RulePackParser.parseZip(zipOf(mapOf("manifest.json" to validManifest)))
+        assertEquals(emptyList<String>(), bundle.manifest.htmlHostSelectors)
+        assertEquals(emptyList<String>(), bundle.manifest.htmlHostFullscreenSelectors)
+    }
+
+    @Test
+    fun `宿主层选择器声明合法时解析成功`() {
+        val bundle =
+            RulePackParser.parseZip(
+                zipOf(
+                    mapOf(
+                        "manifest.json" to
+                            """{"id":"demo","name":"x","type":"extension",""" +
+                            """"htmlHostSelectors":["#root-a","#root-b"],""" +
+                            """"htmlHostFullscreenSelectors":[".modal-a","#panel.is-open .panel"]}""",
+                    ),
+                ),
+            )
+        assertEquals(listOf("#root-a", "#root-b"), bundle.manifest.htmlHostSelectors)
+        assertEquals(listOf(".modal-a", "#panel.is-open .panel"), bundle.manifest.htmlHostFullscreenSelectors)
+    }
+
+    @Test
+    fun `宿主层选择器含引号反引号尖括号换行则拒绝`() {
+        listOf(
+            "a'b",
+            "a`b",
+            "<img src=x>",
+            "a\nb",
+        ).forEach { bad ->
+            val manifest =
+                """{"id":"demo","name":"x","htmlHostSelectors":["#ok","${escapeJson(bad)}"]}"""
+            val thrown =
+                assertThrows(IllegalArgumentException::class.java) {
+                    RulePackParser.parseZip(zipOf(mapOf("manifest.json" to manifest)))
+                }
+            assertTrue("拒绝原因应指明字段：${escapeJson(bad)}", thrown.message!!.contains("htmlHostSelectors"))
+        }
+    }
+
+    @Test
+    fun `宿主层选择器超限拒绝`() {
+        val tooMany = (1..65).joinToString(",", prefix = "[", postfix = "]") { "\".m$it\"" }
+        assertThrows(IllegalArgumentException::class.java) {
+            RulePackParser.parseZip(
+                zipOf(
+                    mapOf(
+                        "manifest.json" to """{"id":"demo","name":"x","htmlHostFullscreenSelectors":$tooMany}""",
+                    ),
+                ),
+            )
+        }
+        val tooLong = "a".repeat(257)
+        assertThrows(IllegalArgumentException::class.java) {
+            RulePackParser.parseZip(
+                zipOf(
+                    mapOf(
+                        "manifest.json" to """{"id":"demo","name":"x","htmlHostSelectors":["$tooLong"]}""",
+                    ),
+                ),
+            )
+        }
+    }
+
+    /** 测试清单里的选择器要进 JSON 字符串：换行转义、其余原样 */
+    private fun escapeJson(raw: String): String = raw.replace("\n", "\\n")
 }

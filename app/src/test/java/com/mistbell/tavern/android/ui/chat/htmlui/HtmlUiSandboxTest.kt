@@ -1,11 +1,23 @@
 package com.mistbell.tavern.android.ui.chat.htmlui
 
+import com.mistbell.tavern.android.data.extensionpack.BuiltinPackSeeder
+import com.mistbell.tavern.android.data.extensionpack.ExtensionPackStore
+import com.mistbell.tavern.android.data.extensionpack.NetworkAllowlistProvider
+import com.mistbell.tavern.android.data.local.entity.ExtensionPackEntity
+import com.mistbell.tavern.android.data.rulepack.RulePackParser
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class HtmlUiSandboxTest {
+    @After
+    fun tearDown() {
+        NetworkAllowlistProvider.onPacksChanged(emptyList())
+    }
+
     @Test
     fun `passive extensions are allowed`() {
         listOf(
@@ -53,30 +65,51 @@ class HtmlUiSandboxTest {
     }
 
     @Test
-    fun `only declared workshop api hosts are allowed for connections`() {
-        assertTrue(
-            HtmlUiSandbox.shouldAllowHttps(
-                "https://cangxuan-workshop.cangxuanjie.workers.dev/api/cultivation-world/modules?page_size=100",
-                "application/json",
-            ),
-        )
-        assertTrue(
-            HtmlUiSandbox.shouldAllowHttps(
-                "https://cangxuan-forum.cangxuanjie.workers.dev/auth/exchange",
-                "application/json",
-            ),
-        )
+    fun `产品接口域只经内置兼容包声明授权 拦截行为与改造前一致`() {
+        // 通用层去产品化（P3）：这两个域不再写死在 BASE_CONNECT_HOSTS，
+        // 而是内置兼容包 manifest 的 network:<host> 声明——快照未授权时一律拦截
+        val workshop = "https://cangxuan-workshop.cangxuanjie.workers.dev/api/cultivation-world/modules?page_size=100"
+        val forum = "https://cangxuan-forum.cangxuanjie.workers.dev/auth/exchange"
+        assertFalse("无启用授权包时拦截", HtmlUiSandbox.shouldAllowHttps(workshop, "application/json"))
+
+        NetworkAllowlistProvider.onPacksChanged(listOf(builtinCompatPackEntity()))
+        assertTrue(HtmlUiSandbox.shouldAllowHttps(workshop, "application/json"))
+        assertTrue(HtmlUiSandbox.shouldAllowHttps(forum, "application/json"))
         assertFalse(
+            "后缀拼接域不放行",
             HtmlUiSandbox.shouldAllowHttps(
                 "https://cangxuan-workshop.cangxuanjie.workers.dev.evil.example/api/cultivation-world/modules",
                 "application/json",
             ),
         )
         assertFalse(
+            "明文请求不放行",
             HtmlUiSandbox.shouldAllowHttps(
                 "http://cangxuan-workshop.cangxuanjie.workers.dev/api/cultivation-world/modules",
                 "application/json",
             ),
+        )
+
+        NetworkAllowlistProvider.onPacksChanged(emptyList())
+        assertFalse("内置包停用后回拦", HtmlUiSandbox.shouldAllowHttps(workshop, "application/json"))
+    }
+
+    /** 用真实解析管线把 assets 里的内置兼容包装成启用包实体（声明域/选择器等价性测试共用） */
+    internal fun builtinCompatPackEntity(): ExtensionPackEntity {
+        val dir = File("src/main/assets/extensions/tavernhelper-compat")
+        assertTrue("内置扩展包资产目录不存在: ${dir.absolutePath}", dir.isDirectory)
+        val files = dir.listFiles { f -> f.isFile }.orEmpty().associate { it.name to it.readText(Charsets.UTF_8) }
+        val bundle = RulePackParser.parseZip(BuiltinPackSeeder.zipOf(files))
+        return ExtensionPackEntity(
+            id = bundle.manifest.id,
+            name = bundle.manifest.name,
+            author = bundle.manifest.author,
+            version = bundle.manifest.version,
+            permissionsJson = ExtensionPackStore.encodePermissions(bundle.manifest.permissions),
+            enabled = true,
+            permissionsConfirmed = true,
+            contentHash = "builtin-assets",
+            installedAt = "t",
         )
     }
 }

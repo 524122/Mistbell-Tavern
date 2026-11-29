@@ -81,10 +81,12 @@ zip 制品，`manifest.json` 在规则包字段基础上扩展（解析复用 `R
   "provides": ["facade:tavernhelper"],// 门面提供者声明（互斥语义见 §5.3）
   "webviewPreload": "facade.js",      // 预注入每个卡片 WebView 的门面 JS（<64KB）
   "hostHooks": "hook.js",             // 宿主侧钩子脚本（onPrompt/onReply/on，走沙箱）
+  "htmlHostSelectors": ["#ball-root"],        // 宿主层可交互区域声明（§4.2，可选）
+  "htmlHostFullscreenSelectors": [".modal"],  // 宿主层全屏模态声明（§4.2，可选）
   "permissions": [                    // 安装时展示、用户批准（§4）
     "prompt:inject", "reply:process", "events:subscribe",
     "messages:read", "generation:control",
-    "network:cangxuan-forum.cangxuanjie.workers.dev"
+    "network:widget.example.com"
   ],
   "minimum_client_version": "0.9.7"
 }
@@ -94,7 +96,8 @@ zip 制品，`manifest.json` 在规则包字段基础上扩展（解析复用 `R
   DB content_json 模型不适合多文件制品）。
 - **导入/启停/删除/覆盖重载**：复用规则包管线（preview → 确认 → persist →
   `ScriptRuntimeManager.reconcile` 同款 hash 比对自动装卸）。
-- 既有规则包/主题包格式不受影响（`type` 缺省 = 规则包，向后兼容）。
+- 既有规则包/主题包格式不受影响（`type` 缺省 = 规则包，向后兼容；
+  `htmlHostSelectors` / `htmlHostFullscreenSelectors` 缺省即空表，存量包照常解析）。
 
 ---
 
@@ -110,7 +113,7 @@ zip 制品，`manifest.json` 在规则包字段基础上扩展（解析复用 `R
 | `messages:read/write` | 宿主侧消息读写 API（`HtmlBridgeHost` 同款能力开进 `TavernHostApi`） | **脚本包完全没有，属新增面，必须权限门控** |
 | `generation:control` | generate/stop | 同上 |
 | `variables` | 包级变量 + MVU 树读写 | 包级已有，MVU 新增 |
-| `network:<host>` | WebView CSP `connect-src` 追加声明域（安装时确认） | 白名单现为编译期常量，需数据驱动化 |
+| `network:<host>` | WebView CSP `connect-src` 追加声明域（安装时确认） | 已数据驱动化（P3）；通用层不再持有内置产品域，产品接口域由内置兼容包声明 |
 
 三层机制（借鉴浏览器扩展 + VS Code）：
 
@@ -121,9 +124,11 @@ zip 制品，`manifest.json` 在规则包字段基础上扩展（解析复用 `R
 3. **运行时请求**（P3+，可选）：`optional` 能力首次调用时弹窗（浏览器
    `optional_permissions` 模式）。
 
-网络白名单改造：`ALLOWED_CONNECT_HOSTS` 从编译期 `setOf` 改为
-「基础集 ∪ 已启用扩展的已授权 `network:` 域」，CSP 在 WebView 装配时动态拼装
-（HtmlUiSandbox 注入点不变，只是常量变查询）。
+网络白名单改造：生效域 = 已启用扩展的已授权 `network:` 域（`NetworkAllowlistProvider`
+快照），CSP 在 WebView 装配时动态拼装（HtmlUiSandbox 注入点不变，只是常量变查询）。
+P3 通用层去产品化后通用层不再有内置「基础集」——此前 `HtmlUiSandbox.BASE_CONNECT_HOSTS`
+写死的两个产品接口域移入内置兼容包 tavernhelper-compat 的 `network:<host>` 声明，
+升级随种子刷新落库，用户无感（等价性由单测锁定）。
 
 ### 4.1 P3 实施状态与信任边界（2026-11-01 补记）
 
@@ -150,6 +155,31 @@ WebView 页面内扩展 preload 与卡片脚本同处一个 JS 上下文（共�
 权限清单确认的意义在于：告知用户该包携带的页面代码将使用哪些能力、以及为宿主钩子
 （真裁剪处）开通对应通道。网络域是唯一对页面侧真实收效的权限（CSP/拦截白名单）。
 不做假裁剪——对象上摆一个运行时抛权限错的假方法只会制造兼容性谎言。
+
+### 4.2 宿主层交互声明（P3 通用层去产品化补记，2026-11-27）
+
+HTML 宿主层（`HtmlHostLayer`，覆盖聊天区的透明 WebView）靠周期采集「可交互区域」实现
+触摸穿透。此前壳文档的 JS 写死了一组具体卡片的 `cx-` 选择器——通用层认识了具体产品，
+P3 起改为扩展包声明驱动，字段两个（缺省即无声明，存量包照常解析）：
+
+| 字段 | 含义 |
+|---|---|
+| `htmlHostSelectors` | 可交互区域选择器：命中元素的矩形上报为可交互区，区域外 ACTION_DOWN 穿透回聊天区 |
+| `htmlHostFullscreenSelectors` | 全屏模态选择器：任一命中元素可见即整层可交互（模态打开时触摸不穿透）；壳 JS 同时把嵌在区域根内的命中元素（如根容器里打开的状态面板）左右钳回视口（8px 边距） |
+
+为什么是两个字段：旧壳 JS 里「区域矩形」与「全屏模态」是两种上报角色，一份平铺列表
+无法在保持行为等价的前提下区分二者（悬浮球可见 ≠ 全屏，模态可见 = 全屏），故按角色拆分。
+苍玄界卡片那组 `cx-` 选择器已原样迁入内置兼容包 tavernhelper-compat 的清单（区域 2 条 +
+模态 8 条），随包启停生效，用户无感。
+
+机制：`HtmlHostSelectorsProvider`（`data.extensionpack`，与 `ExtensionPreloadProvider`
+同构）观察启用包 Room Flow，按 (id, contentHash) 键缓存、读落盘 `manifest.json`
+（选择器没有 DB 列——Room schema 不动——落盘 manifest 是唯一真相）；壳文档由纯函数
+`hostShellHtml(regionSelectors, fullscreenSelectors)` 拼装，装配时同步取快照（主线程
+volatile 只读）。注入安全：解析期白名单（`HtmlHostSelectorPolicy`：字母/数字与
+`-_#. ,:()[]=*~+` 与空格，拒绝引号/反引号/尖括号/换行/反斜杠，单条 ≤256 字符、
+单字段 ≤64 条，非法导入拒）→ 快照侧防御性过滤 → 壳装配侧再过滤 + JS 逐选择器
+try/catch；两组声明为空时壳 JS 照常成立（整层穿透＝无声明语义）。
 
 ---
 

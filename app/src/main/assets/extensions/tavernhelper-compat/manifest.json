@@ -2,7 +2,7 @@
   "id": "tavernhelper-compat",
   "name": "TavernHelper 兼容层",
   "author": "Mistbell",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "官方内置门面扩展：把引擎桥组装为酒馆助手契约的 window.TavernHelper / window.Mvu / window.eventOn，随扩展包启停生效",
   "loadingOrder": 100,
   "type": "extension",
@@ -14,7 +14,23 @@
     "variables",
     "events:subscribe",
     "prompt:inject",
-    "reply:process"
+    "reply:process",
+    "network:cangxuan-workshop.cangxuanjie.workers.dev",
+    "network:cangxuan-forum.cangxuanjie.workers.dev"
+  ],
+  "htmlHostSelectors": [
+    "#cx-floating-status-root",
+    "#cx-workshop-cf-root"
+  ],
+  "htmlHostFullscreenSelectors": [
+    "#cx-floating-status-root.is-open #cx-floating-status-panel",
+    ".cx-char-modal",
+    ".cx-modal",
+    ".cx-detail-page",
+    ".cx-workshop-cf-modal",
+    "#cx-workshop-cf-modal",
+    ".cx-workshop-cf-overlay",
+    "#cx-workshop-cf-overlay"
   ],
   "webviewPreload": "facade.js"
 }

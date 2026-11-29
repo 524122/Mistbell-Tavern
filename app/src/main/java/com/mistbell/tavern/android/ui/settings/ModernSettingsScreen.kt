@@ -535,8 +535,9 @@ private fun ExperimentalFeaturesSection() {
 }
 
 /**
- * HTML 界面开关：默认关；开启前弹风险确认（楼层 HTML 在沙箱 WebView 渲染，
- * 无网络（仅图片）、无文件访问，变量会话级隔离）。
+ * HTML 界面开关：默认关；开启前弹风险确认。文案与 [com.mistbell.tavern.android.ui.chat.htmlui.HtmlUiSandbox]
+ * 的实际策略逐条对齐（内联脚本运行、https 被动资源与扩展包授权域放行、DOM 存储/文件/
+ * 地理位置/下载禁用、页面桥对卡片脚本开放本会话消息与变量），不夸大也不弱化。
  */
 @Suppress("FunctionNaming", "LongMethod") // Compose 组件按官方约定 PascalCase 命名；单开关项含确认对话框
 @Composable
@@ -558,7 +559,8 @@ private fun HtmlUiToggleItem() {
         Column(modifier = Modifier.weight(1f)) {
             Text("HTML 界面", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Text(
-                "楼层 HTML 在沙箱 WebView 中渲染（禁脚本外链/文件/地理位置，放行 https 图片/样式/字体/音视频）",
+                "楼层 HTML 在沙箱 WebView 中渲染：内联脚本可运行；网络只放行 https 被动资源与扩展包授权域；" +
+                    "卡片脚本可读写本会话消息与变量（开启前有详细说明）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -586,10 +588,14 @@ private fun HtmlUiToggleItem() {
             text = {
                 Text(
                     "部分角色卡（如含酒馆助手脚本的卡）会在消息中携带可交互 HTML 界面。\n\n" +
-                        "本功能在沙箱 WebView 中渲染：禁止外链脚本、fetch/XHR、文件访问与地理位置；" +
-                        "放行 https 被动资源（图片/样式/字体/音视频）以还原卡片原生观感。" +
-                        "卡片脚本只能访问本会话的变量与最近消息。\n\n" +
-                        "仍请只对信任的卡片开启。",
+                        "开启后，这些界面中的内联脚本会在沙箱 WebView 中运行：\n" +
+                        "· 网络：只放行 https 的图片/样式/字体/音视频等被动资源，以及已启用扩展包" +
+                        "声明且经你确认的接口域名；外链脚本、其余接口与页面跳转一律拦截。\n" +
+                        "· 能力禁用：DOM 存储、文件访问、地理位置、下载与多窗口。\n" +
+                        "· 会话数据：卡片脚本可以读写当前会话的消息（含批量增删改）与变量、" +
+                        "触发生成、订阅聊天事件——页面桥对所有卡片脚本开放，不按扩展包权限裁剪。\n\n" +
+                        "以上按当前实现如实描述：沙箱拦住的是页面对外部的请求与跳转，" +
+                        "拦不住脚本使用上述会话能力——仍请只对信任的卡片开启。",
                 )
             },
             confirmButton = {

@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.mistbell.tavern.android.data.extensionpack.HtmlHostSelectorPolicy
+import com.mistbell.tavern.android.data.extensionpack.HtmlHostSelectorsProvider
 import kotlinx.coroutines.delay
 
 /** CSS 像素矩形（与 WebView 视口同一坐标系）。 */
@@ -122,9 +124,16 @@ fun HtmlHostLayer(
                 val layer = HostLayerWebView(context)
                 webViewRef.value = layer
                 layer.setBackgroundResource(0)
+                // 触摸穿透选择器从扩展包声明快照取（主线程 volatile 只读；通用层不写死任何
+                // 具体卡片的选择器——包启停/覆盖安装后新装配的宿主层自然补上新声明）
+                val selectors = HtmlHostSelectorsProvider.snapshot()
                 HtmlWebViewFactory.create(
                     context = context,
-                    html = HOST_SHELL_HTML,
+                    html =
+                        hostShellHtml(
+                            regionSelectors = selectors.regions,
+                            fullscreenSelectors = selectors.fullscreen,
+                        ),
                     scripts = scripts,
                     host = host,
                     onHeightReport = {},
@@ -180,10 +189,12 @@ private const val REGION_POLL_MS = 500L
 private const val COLLECT_REGIONS_JS = "window.__tavernCollectRegions ? window.__tavernCollectRegions() : null"
 
 /**
- * 宿主壳文档：透明、禁滚动、预置区域采集函数。
+ * 宿主壳文档模板：透明、禁滚动、预置区域采集函数。
  * 模态（弹窗/状态面板打开）时整层可交互，卡片的外部点击关闭逻辑才能收到事件。
+ * 通用层不写死任何具体卡片的选择器——两个注入位由已启用扩展包的 manifest 声明填充
+ * （[HOST_SHELL_TEMPLATE] 的占位符见 [REGION_PLACEHOLDER] / [FULLSCREEN_PLACEHOLDER]）。
  */
-private val HOST_SHELL_HTML =
+private val HOST_SHELL_TEMPLATE =
     """
     <!DOCTYPE html>
     <html>
@@ -196,33 +207,34 @@ private val HOST_SHELL_HTML =
     <script>
     window.__tavernCollectRegions = function () {
       const out = { vw: window.innerWidth, regions: [], fullscreen: false };
-      const modalSel = [
-        '#cx-floating-status-root.is-open #cx-floating-status-panel',
-        '.cx-char-modal', '.cx-modal', '.cx-detail-page',
-        '.cx-workshop-cf-modal', '#cx-workshop-cf-modal',
-        '.cx-workshop-cf-overlay', '#cx-workshop-cf-overlay',
-      ].join(',');
-      const modalOpen = Array.from(document.querySelectorAll(modalSel)).some(el => {
+      const visible = (el) => {
         const st = getComputedStyle(el);
         return el.getClientRects().length > 0 && st.display !== 'none' && st.visibility !== 'hidden' &&
           Number(st.opacity) > 0.05 && st.pointerEvents !== 'none';
-      });
-      if (modalOpen) {
-        const panel = document.querySelector('#cx-floating-status-root.is-open #cx-floating-status-panel');
-        if (panel) {
-          const root = document.querySelector('#cx-floating-status-root');
-          const rect = panel.getBoundingClientRect();
-          const margin = 8;
-          const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-          const left = Math.min(Math.max(rect.left, margin), maxLeft);
-          panel.style.left = (left - root.getBoundingClientRect().left) + 'px';
-          panel.style.right = 'auto';
-        }
+      };
+      const queryAll = (sel) => { try { return Array.from(document.querySelectorAll(sel)); } catch (e) { return []; } };
+      const queryOne = (sel) => { try { return document.querySelector(sel); } catch (e) { return null; } };
+      const regionSels = @REGION_SELECTORS@;
+      const fullscreenSels = @FULLSCREEN_SELECTORS@;
+      if (fullscreenSels.length > 0 && fullscreenSels.some(sel => queryAll(sel).some(visible))) {
+        regionSels.forEach(rootSel => {
+          const root = queryOne(rootSel);
+          if (!root) return;
+          fullscreenSels.forEach(sel => queryAll(sel).forEach(el => {
+            if (!root.contains(el)) return;
+            const rect = el.getBoundingClientRect();
+            const margin = 8;
+            const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+            const left = Math.min(Math.max(rect.left, margin), maxLeft);
+            el.style.left = (left - root.getBoundingClientRect().left) + 'px';
+            el.style.right = 'auto';
+          }));
+        });
         out.fullscreen = true;
         return JSON.stringify(out);
       }
-      ['#cx-floating-status-root', '#cx-workshop-cf-root'].forEach(sel => {
-        const el = document.querySelector(sel);
+      regionSels.forEach(sel => {
+        const el = queryOne(sel);
         if (!el) return;
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) out.regions.push([r.left, r.top, r.right, r.bottom]);
@@ -233,3 +245,31 @@ private val HOST_SHELL_HTML =
     </body>
     </html>
     """.trimIndent()
+
+private const val REGION_PLACEHOLDER = "@REGION_SELECTORS@"
+private const val FULLSCREEN_PLACEHOLDER = "@FULLSCREEN_SELECTORS@"
+
+/**
+ * 宿主壳文档拼装（纯函数，JVM 单测锁定）：把已启用扩展包声明的两组选择器注入 [HOST_SHELL_TEMPLATE]。
+ * - [regionSelectors]：可交互区域，命中元素的矩形上报（区域外 ACTION_DOWN 穿透回聊天区）；
+ * - [fullscreenSelectors]：全屏模态，任一命中元素可见即整层可交互（模态打开时触摸不穿透），
+ *   并把嵌在区域根内的命中元素（如根容器里打开的状态面板）左右钳回视口（8px 边距）。
+ *
+ * 注入安全：选择器虽已过解析期白名单（HtmlHostSelectorPolicy）与提供者快照过滤，
+ * 这里仍逐条再过滤一遍（防御性纵深），且 JS 侧逐选择器 try/catch——语法非法的条目
+ * 只被跳过，绝不拖垮采集函数。两组均为空时 JS 仍然成立：fullscreen 守卫短路、
+ * 区域循环空转，采集结果为「无区域、非全屏」＝整层穿透，与无声明语义一致。
+ */
+internal fun hostShellHtml(
+    regionSelectors: List<String>,
+    fullscreenSelectors: List<String>,
+): String {
+    val regions = regionSelectors.filter(HtmlHostSelectorPolicy::isValid).map { it.trim() }
+    val fullscreen = fullscreenSelectors.filter(HtmlHostSelectorPolicy::isValid).map { it.trim() }
+    return HOST_SHELL_TEMPLATE
+        .replace(REGION_PLACEHOLDER, jsArrayLiteral(regions))
+        .replace(FULLSCREEN_PLACEHOLDER, jsArrayLiteral(fullscreen))
+}
+
+/** 选择器列表 → JS 数组字面量（元素已过白名单：不含引号/反斜杠/换行，可直接内插） */
+private fun jsArrayLiteral(selectors: List<String>): String = "[" + selectors.joinToString(", ") { "\"$it\"" } + "]"

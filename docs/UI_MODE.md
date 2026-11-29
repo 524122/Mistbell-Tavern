@@ -161,6 +161,7 @@
 | 提示词正则 | `data/prompt/PromptBuilder.kt` | `loadCore()` 读 `settingsDao.getValue("ui_mode")`，经纯函数 `gatedRegexScriptsForUiMode` 置空两份脚本 |
 | 聊天页正则 | `ui/chat/ChatViewModel.kt` | `effectiveGlobalRegexScripts` / `effectiveCardRegexScripts`（各自与模式 combine），`activeRegexScripts`、`getTavernRegexesJson`、`sendMessage` 都吃生效版；纯函数 `regexScriptsForUiMode` |
 | HTML 界面 | `ui/chat/ChatViewModel.kt` | `htmlUiEnabled = combine(设置 Flow, uiMode)`，纯函数 `htmlUiEnabledForUiMode`；全 UI 只看这一个 Flow |
+| HTML 界面的站点数据 | 内置兼容包声明（`assets/extensions/tavernhelper-compat/manifest.json`） | P3 去产品化起，通用层不再持有任何第三方站点的域名与选择器：接口域走包的 `network:<host>` 权限声明（`NetworkAllowlistProvider` 快照 → CSP/拦截），宿主层触摸穿透选择器走包的 `htmlHostSelectors` / `htmlHostFullscreenSelectors` 声明（`HtmlHostSelectorsProvider` 快照 → `HtmlHostLayer` 壳拼装）；随包启停生效 |
 | 兜底 | `util/HtmlPlainText.kt` + `ui/chat/MessageBubble.kt` | **两处**：逐段分支里非 layout HTML 且 renderHtml 为假的 else（`toPlainText(part.html)`）；`legacyMessageBody` 最下面的 else（`fallbackDisplayedContent`，HtmlDoc 段过 `toPlainText` 按序重拼，无 HtmlDoc 段逐字节不变）。块级/`<br>` 换行、去标签、还原实体、style/script 内容删除 |
 | 设置界面 | `ui/settings/ModernSettingsScreen.kt` + `UserModeComponents.kt` + `SettingsViewModel.kt` | 列表最前「界面模式」项，`UserModeSelectionDialog` 切换；文案含两句规划原文 |
 

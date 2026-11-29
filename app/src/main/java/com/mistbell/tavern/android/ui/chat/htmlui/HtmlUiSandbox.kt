@@ -14,24 +14,15 @@ import java.io.ByteArrayInputStream
  *
  * - 文档经 loadDataWithBaseURL(tavern.local) 加载；后续请求一律拦截：
  *   放行 https 被动资源（图片/样式/字体/音频/视频——楼层界面的图标字体与 BGM 需求），
- *   工坊接口只放行明确列出的 HTTPS 域名（P3 起含已启用扩展包授权的 network:<host> 域，
- *   数据驱动见 NetworkAllowlistProvider），任意外链脚本与导航仍阻断
+ *   连接请求只放行已启用扩展包声明且经用户确认的 `network:<host>` 域
+ *   （[NetworkAllowlistProvider] 数据驱动，随包启停/覆盖安装即时生效），
+ *   任意外链脚本与导航仍阻断。通用层不持有任何具体站点域名——内置兼容包的
+ *   manifest 以 network:<host> 声明自己的接口域（P3 通用层去产品化）
  * - 内联脚本允许（楼层界面的本质），DOM storage / 文件访问 / 地理位置 / 下载 / 多窗口全禁
  * - CSP meta 注入作为第二道防线（拦截器是第一道）；两道防线消费同一份连接域快照
  */
 object HtmlUiSandbox {
     const val BASE_URL = "https://tavern.local/"
-
-    /**
-     * 基础连接域（编译期不变，产品功能自用：苍玄界工坊/论坛接口）。
-     * P3 起生效域 = 本基础集 ∪ 已启用扩展包声明且已授权的 `network:<host>`
-     * （[NetworkAllowlistProvider] 数据驱动，随包启停/覆盖安装即时生效）。
-     */
-    internal val BASE_CONNECT_HOSTS =
-        setOf(
-            "cangxuan-workshop.cangxuanjie.workers.dev",
-            "cangxuan-forum.cangxuanjie.workers.dev",
-        )
 
     private const val CSP_PREFIX =
         "default-src 'none'; " +
@@ -53,11 +44,13 @@ object HtmlUiSandbox {
             CSP_SUFFIX
 
     /**
-     * 生效连接域（纯函数）：基础集在前、扩展域按字典序追加（LinkedHashSet 保序去重，
-     * CSP 串跨装配稳定）；host 小写归一（与拦截比较同一把尺子）。
+     * 生效连接域（纯函数，JVM 单测锁定）：即扩展包授权域——trim/小写归一、剔除空白、
+     * 字典序排序（LinkedHashSet 保序去重，CSP 串跨装配稳定）；host 小写归一（与拦截比较
+     * 同一把尺子）。通用层不再有内置「基础集」（P3 去产品化）：无启用授权包时返回空集，
+     * connect-src 退化为空列表（默认全拒语义不变）。
      */
     internal fun effectiveConnectHosts(extensionHosts: Collection<String>): Set<String> {
-        val hosts = LinkedHashSet<String>(BASE_CONNECT_HOSTS)
+        val hosts = LinkedHashSet<String>()
         extensionHosts
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
@@ -66,7 +59,7 @@ object HtmlUiSandbox {
         return hosts
     }
 
-    /** 当前生效连接域：基础集 + 扩展包授权域快照（volatile 只读，主线程装配可安全调用） */
+    /** 当前生效连接域：扩展包授权域快照（volatile 只读，主线程装配可安全调用） */
     private fun allowedConnectHosts(): Set<String> = effectiveConnectHosts(NetworkAllowlistProvider.extensionHosts())
 
     private const val BLOCKED_STATUS = 204
@@ -112,7 +105,7 @@ object HtmlUiSandbox {
     /**
      * 拦截判定（纯函数，便于单测）：HTTPS 被动资源、无扩展名样式表及白名单接口放行；
      * 任意外链脚本、未知接口和明文请求仍阻断（外链脚本另受 CSP 限制）。
-     * 连接域白名单 = 基础集 ∪ 扩展包授权域快照（与 CSP connect-src 消费同一数据源）。
+     * 连接域白名单 = 已启用扩展包授权域快照（与 CSP connect-src 消费同一数据源）。
      */
     internal fun shouldAllowHttps(
         url: String,

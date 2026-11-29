@@ -92,7 +92,8 @@ class BuiltinPackSeedTest {
         assertEquals(RulePackManifest.TYPE_EXTENSION, manifest.type)
         assertEquals(listOf("facade:tavernhelper"), manifest.provides)
         assertEquals("facade.js", manifest.webviewPreload)
-        // 官方包如实声明门面可达的能力面（全部在权限目录内——解析已校验，这里锁定清单）
+        // 官方包如实声明门面可达的能力面（全部在权限目录内——解析已校验，这里锁定清单；
+        // P3 去产品化起还含两个产品接口域的 network:<host> 声明，见下方等价性测试）
         assertEquals(
             setOf(
                 "messages:read",
@@ -102,6 +103,8 @@ class BuiltinPackSeedTest {
                 "events:subscribe",
                 "prompt:inject",
                 "reply:process",
+                "network:cangxuan-workshop.cangxuanjie.workers.dev",
+                "network:cangxuan-forum.cangxuanjie.workers.dev",
             ),
             manifest.permissions.toSet(),
         )
@@ -112,6 +115,71 @@ class BuiltinPackSeedTest {
         assertTrue(bundle.content.webviewPreloadSource!!.contains("window.eventOn"))
         // 事件管道已迁原生段：门面制品不得再定义 __tavernEmit（否则与原生段重复定义）
         assertTrue(!bundle.content.webviewPreloadSource!!.contains("__tavernEmit ="))
+    }
+
+    // ---- P3 通用层去产品化：域名与选择器的「用户无感」等价性（真实解析管线）----
+
+    /** 改造前 HtmlUiSandbox.BASE_CONNECT_HOSTS 写死的两个产品接口域 */
+    private val legacyBaseConnectHosts =
+        setOf(
+            "cangxuan-workshop.cangxuanjie.workers.dev",
+            "cangxuan-forum.cangxuanjie.workers.dev",
+        )
+
+    /** 改造前 HtmlHostLayer 壳 HTML 写死的全部 cx- 选择器（模态全屏 + 区域矩形） */
+    private val legacyHostLayerSelectors =
+        setOf(
+            "#cx-floating-status-root.is-open #cx-floating-status-panel",
+            ".cx-char-modal",
+            ".cx-modal",
+            ".cx-detail-page",
+            ".cx-workshop-cf-modal",
+            "#cx-workshop-cf-modal",
+            ".cx-workshop-cf-overlay",
+            "#cx-workshop-cf-overlay",
+            "#cx-floating-status-root",
+            "#cx-workshop-cf-root",
+        )
+
+    @Test
+    fun `内置包声明的连接域与改造前 BASE_CONNECT_HOSTS 完全一致`() {
+        val files = builtinAssetFiles()
+        val bundle = RulePackParser.parseZip(BuiltinPackSeeder.zipOf(files))
+        val hosts =
+            bundle.manifest.permissions
+                .filter { it.startsWith(PermissionCatalog.NETWORK_PREFIX) }
+                .map { it.removePrefix(PermissionCatalog.NETWORK_PREFIX) }
+                .toSet()
+        assertEquals(legacyBaseConnectHosts, hosts)
+    }
+
+    @Test
+    fun `内置包声明的宿主层选择器与改造前 HtmlHostLayer 写死的完全一致`() {
+        val files = builtinAssetFiles()
+        val bundle = RulePackParser.parseZip(BuiltinPackSeeder.zipOf(files))
+        val declared = bundle.manifest.htmlHostSelectors + bundle.manifest.htmlHostFullscreenSelectors
+        assertEquals(legacyHostLayerSelectors, declared.toSet())
+        // 与旧壳 HTML 同序（模态列表在前、区域根在后），保证生成 JS 片段等价（HtmlHostShellTest 锁定）
+        assertEquals(
+            listOf(
+                "#cx-floating-status-root",
+                "#cx-workshop-cf-root",
+            ),
+            bundle.manifest.htmlHostSelectors,
+        )
+        assertEquals(
+            listOf(
+                "#cx-floating-status-root.is-open #cx-floating-status-panel",
+                ".cx-char-modal",
+                ".cx-modal",
+                ".cx-detail-page",
+                ".cx-workshop-cf-modal",
+                "#cx-workshop-cf-modal",
+                ".cx-workshop-cf-overlay",
+                "#cx-workshop-cf-overlay",
+            ),
+            bundle.manifest.htmlHostFullscreenSelectors,
+        )
     }
 
     @Test

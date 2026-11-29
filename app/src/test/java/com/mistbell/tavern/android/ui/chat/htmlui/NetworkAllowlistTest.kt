@@ -10,8 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 网络白名单数据驱动（P3）：CSP 串 builder、生效域并集、扩展包授权域启停生效。
- * 基础集（两个 worker.dev 产品域）不变；扩展域只认启用包 permissions_json 的 network:<host>。
+ * 网络白名单数据驱动（P3）：CSP 串 builder、生效域归一、扩展包授权域启停生效。
+ * P3 去产品化后通用层无内置基础域——生效域只认启用包 permissions_json 的 network:<host>
+ * （产品接口域来自内置兼容包声明，等价性见 HtmlUiSandboxTest / BuiltinPackSeedTest）。
  */
 class NetworkAllowlistTest {
     @After
@@ -39,7 +40,7 @@ class NetworkAllowlistTest {
     // ---- CSP builder ----
 
     @Test
-    fun `buildCsp 基础域串与现状一致`() {
+    fun `buildCsp 空域时 connect-src 为空且其余指令不变`() {
         assertEquals(
             "default-src 'none'; " +
                 "script-src 'unsafe-inline' https://tavern.local https://cdn.tailwindcss.com; " +
@@ -47,27 +48,21 @@ class NetworkAllowlistTest {
                 "img-src https: data:; " +
                 "font-src https: data:; " +
                 "media-src https:; " +
-                "connect-src " +
-                "https://cangxuan-workshop.cangxuanjie.workers.dev " +
-                "https://cangxuan-forum.cangxuanjie.workers.dev; " +
+                "connect-src ; " +
                 "frame-src 'none'; object-src 'none';",
             HtmlUiSandbox.buildCsp(HtmlUiSandbox.effectiveConnectHosts(emptyList())),
         )
     }
 
     @Test
-    fun `生效域为基础集并集 扩展域按字典序追加去重`() {
+    fun `生效域为扩展包授权域 按字典序排序去重 无内置基础域`() {
+        // P3 通用层去产品化：生效域 = 已启用扩展包授权域，通用层不再有内置基础集
         val hosts =
             HtmlUiSandbox.effectiveConnectHosts(
-                listOf("z.example.com", "api.example.com", "cangxuan-forum.cangxuanjie.workers.dev"),
+                listOf("z.example.com", "api.example.com", "api.example.com", " "),
             )
         assertEquals(
-            listOf(
-                "cangxuan-workshop.cangxuanjie.workers.dev",
-                "cangxuan-forum.cangxuanjie.workers.dev",
-                "api.example.com",
-                "z.example.com",
-            ),
+            listOf("api.example.com", "z.example.com"),
             hosts.toList(),
         )
     }
@@ -75,8 +70,7 @@ class NetworkAllowlistTest {
     @Test
     fun `生效域 host 小写归一与空白过滤`() {
         val hosts = HtmlUiSandbox.effectiveConnectHosts(listOf("API.Example.com", "  ", ""))
-        assertEquals("api.example.com", hosts.last())
-        assertEquals(3, hosts.size)
+        assertEquals(listOf("api.example.com"), hosts.toList())
     }
 
     @Test
@@ -87,7 +81,6 @@ class NetworkAllowlistTest {
         val html = HtmlUiSandbox.injectCsp("<html><head></head><body>hi</body></html>")
         assertTrue(html.contains("Content-Security-Policy"))
         assertTrue(html.contains("https://widget.example.com"))
-        assertTrue(html.contains("https://cangxuan-workshop.cangxuanjie.workers.dev"))
     }
 
     // ---- 拦截判定随扩展域启停生效 ----
