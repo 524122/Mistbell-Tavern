@@ -2016,6 +2016,7 @@ class ChatRepository(private val context: Context) {
                 turns = turnsToExtract.toDialogueTurns(),
                 ownerId = batch.ownerId,
                 config = config,
+                sessionId = batch.sessionId,
             )
         return if (candidates.isEmpty()) {
             pendingExtractionStore.ack(batch.batchId)

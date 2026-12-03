@@ -154,7 +154,7 @@ class PromptBuilderMemoryLayoutTest {
                 ranked = listOf(hit("昨晚课堂上张老师点名提问了三次")),
                 alreadyInjected = injected,
             )
-        assertTrue(render.text.contains("## Relevant Past Conversations"))
+        assertTrue(render.text.contains("## 早先原句"))
         assertTrue(render.text.contains("昨晚课堂上张老师点名提问了三次"))
         assertEquals(1, render.injectedCount)
     }

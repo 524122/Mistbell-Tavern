@@ -10,8 +10,9 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * 事实生命周期的判定（P4 第 2 步）。纯函数，不碰库。
  *
- * 键是「谁 + 哪种关系」，值不进键。同一键上取值变了，且关系在 [FactLifecycle.MUTABLE_RELATIONS] 里，
- * 未锁定的有效旧条才转为 superseded。没有三元组时只做近重复跳过，绝不把旧条判成更新。
+ * 键是「谁 + 哪种关系」，值不进键。同一键上取值变了：单值关系作废未锁定的旧条；
+ * [FactLifecycle.MULTI_VALUE_RELATIONS] 里的关系默认并存，只有新正文点名了某条旧取值时才作废那一条。
+ * 没有三元组时只做近重复跳过，绝不把旧条判成更新。
  *
  * 召回块（消息原文的向量 / 词法）不在这里。现有 `related_message_ids` 仍是整批消息，
  * 用来排除来源楼会误伤同批里的新事实。那一步等来源按轮拆开再做。
@@ -29,24 +30,27 @@ internal object FactLifecycle {
     const val MIN_CONTAINMENT_DUPLICATE_CHARS = 8
 
     /**
-     * 单值、会变的关系。规范化之后的形式（去掉标点与下划线）。
+     * 同一主体可以同时成立多条的关系（规范化后）。其余有键关系都是单值：
+     * 新取值到来时作废未锁定的旧条。`other` 不生成键，走无键去重。
      *
-     * 不在表里的关系允许多条并存：`told_user`、`has_item`、`promised`、`confirmed`、`other`。
-     * `other` 另外不生成键。
+     * 多值关系里如果新正文点名了某条旧取值，只作废那一条，旁边的不同取值留着。
      */
-    val MUTABLE_RELATIONS: Set<String> =
+    val MULTI_VALUE_RELATIONS: Set<String> =
         setOf(
-            "name",
+            "owns",
+            "locatedat",
             "likes",
             "dislikes",
             "prefers",
-            "wants",
-            "boundary",
-            "afraidof",
-            "locatedat",
-            "memberof",
-            "roleis",
-            "titleis",
+            "has",
+            "keeps",
+            "plans",
+            "witnessed",
+            "collects",
+            "tolduser",
+            "hasitem",
+            "promised",
+            "confirmed",
         )
 
     enum class Action {
@@ -68,6 +72,10 @@ internal object FactLifecycle {
         val relation: String,
         val value: String,
         val content: String,
+        /** 抽取给出的 tags / aliases。正文没写旧取值时，靠这里点名才作废多值关系里的那一条。 */
+        val linkNames: List<String> = emptyList(),
+        /** 提示词「已有事实」里的编号。模型点名要替换的那一条。 */
+        val replacesId: Long? = null,
     )
 
     data class Snapshot(
@@ -78,6 +86,7 @@ internal object FactLifecycle {
         val content: String,
         val editLocked: Boolean,
         val storedFactKey: String = "",
+        val tags: List<String> = emptyList(),
     )
 
     data class Ruling(
@@ -95,15 +104,37 @@ internal object FactLifecycle {
         val blank = key.isEmpty() && normalize(candidate.content).isEmpty()
         val duplicate = key.isEmpty() && active.any { noKeyDuplicate(candidate.content, it.content) }
         val restated = key.isNotEmpty() && sameKey.any { valuesEquivalent(candidate.value, it.value) }
-        val mutable = normalize(candidate.relation) in MUTABLE_RELATIONS
+        val multi = normalize(candidate.relation) in MULTI_VALUE_RELATIONS
+        val sameKeyTargets =
+            when {
+                blank || duplicate || restated || key.isEmpty() || sameKey.isEmpty() -> emptyList()
+                multi -> sameKey.filter { linkedValueChange(candidate, it, sameKey) }
+                else -> sameKey
+            }
+        val pointed =
+            if (blank || duplicate || restated || candidate.replacesId == null) {
+                emptyList()
+            } else {
+                active.filter { snapshot ->
+                    snapshot.id == candidate.replacesId &&
+                        !snapshot.editLocked &&
+                        !valuesEquivalent(candidate.value, snapshot.value)
+                }
+            }
+        val targets =
+            if (blank || duplicate || restated) {
+                sameKeyTargets
+            } else {
+                (sameKeyTargets + paraphraseTargets(candidate, active) + pointed).distinctBy { it.id }
+            }
         val action =
             when {
                 blank || duplicate || restated -> Action.SKIP_RESTATEMENT
-                key.isEmpty() || sameKey.isEmpty() || !mutable -> Action.INSERT
-                sameKey.any { it.editLocked } -> Action.INSERT_BESIDE_LOCK
+                targets.isEmpty() -> Action.INSERT
+                targets.any { it.editLocked } -> Action.INSERT_BESIDE_LOCK
                 else -> Action.SUPERSEDE
             }
-        val supersedeIds = if (action == Action.SUPERSEDE) sameKey.map { it.id } else emptyList()
+        val supersedeIds = if (action == Action.SUPERSEDE) targets.map { it.id } else emptyList()
         return Ruling(action, key, supersedeIds)
     }
 
@@ -134,6 +165,7 @@ internal object FactLifecycle {
             content = memory.content,
             editLocked = memory.editLocked,
             storedFactKey = memory.factKey,
+            tags = memory.tags,
         )
     }
 
@@ -235,6 +267,190 @@ internal object FactLifecycle {
  * 字块切分放在对象外。detekt 对 object 的函数数门槛是 11（到数即报），
  * 判定本身已经占满，相似度的私有切分不能再塞进去。
  */
+/**
+ * 多值关系里，新说法点名了哪条旧取值。
+ * 旧取值里一段至少两字、并且没有出现在同键的其他取值里，又出现在新正文或 tags/aliases 里，就只作废这一条。
+ */
+private fun linkedValueChange(
+    candidate: FactLifecycle.Candidate,
+    snapshot: FactLifecycle.Snapshot,
+    siblings: List<FactLifecycle.Snapshot>,
+): Boolean {
+    val oldValue = FactLifecycle.normalize(snapshot.value)
+    val newContent =
+        FactLifecycle.normalize(candidate.content + candidate.linkNames.joinToString(""))
+    if (oldValue.length < FactLifecycle.MIN_CONTAINMENT_CHARS || newContent.isEmpty()) return false
+    val others =
+        siblings
+            .filter { it.id != snapshot.id }
+            .map { FactLifecycle.normalize(it.value) }
+    for (length in oldValue.length downTo FactLifecycle.MIN_CONTAINMENT_CHARS) {
+        for (start in 0..oldValue.length - length) {
+            val piece = oldValue.substring(start, start + length)
+            if (piece.none { it in '\u4e00'..'\u9fff' }) continue
+            if (others.any { it.contains(piece) }) continue
+            if (newContent.contains(piece)) return true
+        }
+    }
+    return false
+}
+
+private const val SHORT_NAME_MIN = 2
+private const val SHORT_NAME_MAX = 8
+
+private val CHANGE_CUES =
+    listOf(
+        "已改为",
+        "不再",
+        "换成",
+        "改成",
+        "换了",
+        "出手",
+        "散架",
+        "搬走",
+        "挪去",
+        "挪到",
+        "搬去",
+        "退了",
+        "散了",
+        "丢了",
+        "掉进",
+        "不修了",
+        "分手",
+    )
+
+private val ANAPHOR =
+    Regex("""[那这][块个辆只把件台条间座位张本根支副]([\u4e00-\u9fff]{1,2})""")
+
+/**
+ * 改口没沿用同一个 relation、也没写全旧取值时，仍作废对得上的那一条。
+ * 只认两样：短称呼互相包含（旅社 ⊂ 长安旅社），或「那块表」这类指示词对上唯一一条以该字结尾的旧称呼。
+ * 对上不止一条就不动，避免「巡逻表」误伤「机械表」。
+ */
+private fun paraphraseTargets(
+    candidate: FactLifecycle.Candidate,
+    active: List<FactLifecycle.Snapshot>,
+): List<FactLifecycle.Snapshot> {
+    val blob = FactLifecycle.normalize(candidate.content + candidate.linkNames.joinToString(""))
+    if (CHANGE_CUES.none { blob.contains(FactLifecycle.normalize(it)) }) return emptyList()
+    val subject = FactLifecycle.normalize(candidate.subject)
+    if (subject.isEmpty()) return emptyList()
+    val fresh = shortFactNames(candidate.value, candidate.linkNames)
+    val pool =
+        active.filter {
+            !it.editLocked && FactLifecycle.normalize(it.subject) == subject &&
+                !FactLifecycle.valuesEquivalent(candidate.value, it.value)
+        }
+    val contained = uniqueContainment(pool, fresh)
+    val pointed = uniqueAnaphor(pool, candidate.content)
+    return (contained + pointed).distinctBy { it.id }
+}
+
+private fun uniqueContainment(
+    pool: List<FactLifecycle.Snapshot>,
+    fresh: List<String>,
+): List<FactLifecycle.Snapshot> {
+    val groups = linkedMapOf<String, MutableList<FactLifecycle.Snapshot>>()
+    for (old in pool) {
+        val hit = containedName(shortFactNames(old.value, old.tags), fresh) ?: continue
+        groups.getOrPut(hit) { mutableListOf() }.add(old)
+    }
+    return groups.values.filter { it.size == 1 }.map { it.first() }
+}
+
+private fun containedName(
+    older: List<String>,
+    fresh: List<String>,
+): String? {
+    for (left in older) {
+        for (right in fresh) {
+            if (left != right && (left.contains(right) || right.contains(left))) {
+                return if (left.length <= right.length) left else right
+            }
+        }
+    }
+    return null
+}
+
+private fun uniqueAnaphor(
+    pool: List<FactLifecycle.Snapshot>,
+    content: String,
+): List<FactLifecycle.Snapshot> {
+    val groups = linkedMapOf<String, MutableList<FactLifecycle.Snapshot>>()
+    for (old in pool) {
+        val noun = anaphorNoun(content, shortFactNames(old.value, old.tags)) ?: continue
+        groups.getOrPut(noun) { mutableListOf() }.add(old)
+    }
+    return groups.values.filter { it.size == 1 }.map { it.first() }
+}
+
+private fun anaphorNoun(
+    content: String,
+    names: List<String>,
+): String? {
+    for (match in ANAPHOR.findAll(content)) {
+        val noun = match.groupValues[1]
+        val shortened = if (noun.length == 2 && names.none { it.endsWith(noun) }) noun.take(1) else noun
+        if (shortened.isNotEmpty() && names.any { it.endsWith(shortened) }) return shortened
+    }
+    return null
+}
+
+private fun shortFactNames(
+    value: String,
+    extras: Collection<String>,
+): List<String> {
+    val names = LinkedHashSet<String>()
+    fun add(raw: String) {
+        val normalized = FactLifecycle.normalize(raw)
+        if (normalized.length in SHORT_NAME_MIN..SHORT_NAME_MAX) names.add(normalized)
+    }
+    add(value)
+    extras.forEach(::add)
+    return names.filter { it != "user" && it != "assistant" }
+}
+
+private val GENERIC_FACT_TAGS =
+    setOf("健康", "生活", "日常", "对话", "其他", "事实", "事件", "笔记", "偏好", "关系")
+
+private fun sameSubject(left: String, right: String): Boolean {
+    val a = FactLifecycle.normalize(left)
+    val b = FactLifecycle.normalize(right)
+    return a.isNotEmpty() && a == b
+}
+
+/**
+ * 较新的一条是否盖过较旧的说法。
+ * 同一单值键、正文点名了旧取值，或两边打了同一个具体标签（例如都标了「过敏」），旧说法不再注入。
+ */
+internal fun newerReplacesStatement(
+    newer: FactLifecycle.Snapshot,
+    older: FactLifecycle.Snapshot,
+    newerTags: Collection<String>,
+    olderTags: Collection<String>,
+): Boolean {
+    if (!sameSubject(newer.subject, older.subject)) return false
+    val oldValue = FactLifecycle.normalize(older.value)
+    val newContent = FactLifecycle.normalize(newer.content)
+    if (
+        oldValue.length >= FactLifecycle.MIN_CONTAINMENT_CHARS &&
+        newContent.contains(oldValue) &&
+        !FactLifecycle.valuesEquivalent(newer.value, older.value)
+    ) {
+        return true
+    }
+    val keyNewer = FactLifecycle.factKey(newer.subject, newer.relation)
+    val keyOlder = FactLifecycle.factKey(older.subject, older.relation)
+    val multi = FactLifecycle.normalize(newer.relation) in FactLifecycle.MULTI_VALUE_RELATIONS
+    if (keyNewer.isNotEmpty() && keyNewer == keyOlder && !multi) return true
+    val subjectTag = FactLifecycle.normalize(newer.subject)
+    val shared =
+        newerTags.map { FactLifecycle.normalize(it) }.toSet() intersect
+            olderTags.map { FactLifecycle.normalize(it) }.toSet()
+    return shared.any { it.length >= 2 && it != subjectTag && it !in GENERIC_FACT_TAGS } &&
+        !FactLifecycle.valuesEquivalent(newer.value, older.value)
+}
+
 private const val CJK_RUN_MAX_WHOLE = 3
 private const val CJK_BIGRAM = 2
 private const val CJK_TRIGRAM = 3

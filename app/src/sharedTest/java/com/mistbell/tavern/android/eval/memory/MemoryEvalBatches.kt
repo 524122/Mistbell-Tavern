@@ -85,6 +85,7 @@ object MemoryEvalBatches {
  * - rawText = 夹具**原话本身**（完美抽取 = 逐字记录，不做第三人称转写；它也是 enrichKeywords
  *   关键词的一部分）；
  * - subject/relation/object = 夹具结构化字段；tags = [subject, object]，aliases = [object]；
+ * - 更新条的 object / rawText 仍是更新句，tags 与 aliases 额外带上旧 object（改口要点名旧取值）；
  * - importance = [TYPE_IMPORTANCE] 按 memoryType 定档（对照生产抽取提示词的重要度标尺），
  *   不做任何额外加成——加成由生产的 enhanceImportance 完成；ORACLE-flat 变体传同一常数；
  * - 更新与重述按它们**自己所在的批次**进入（晚说的话晚一批才被抽取）。
@@ -155,10 +156,12 @@ object OracleOutputs {
                     OracleEntry(
                         subject = fact.subject,
                         relation = fact.relation,
-                        obj = fact.`object`,
+                        // 更新句的取值不是旧 object。沿用旧 object 会让生命周期把更新当成重述丢掉。
+                        obj = fact.update.statement,
                         memoryType = fact.memoryType,
                         rawText = fact.update.statement,
                         sourceTurn = sourceTurnOf(batch, fact.updateFloor),
+                        linkNames = listOf(fact.`object`),
                     )
             }
         }
@@ -190,6 +193,7 @@ object OracleOutputs {
         val memoryType: String,
         val rawText: String,
         val sourceTurn: Int?,
+        val linkNames: List<String> = emptyList(),
     )
 
     private fun tripletJson(
@@ -205,15 +209,19 @@ object OracleOutputs {
             put(
                 "tags",
                 kotlinx.serialization.json.JsonArray(
-                    listOf(entry.subject, entry.obj)
+                    (listOf(entry.subject, entry.obj) + entry.linkNames)
                         .filter { it.isNotBlank() }
+                        .distinct()
                         .map { kotlinx.serialization.json.JsonPrimitive(it) },
                 ),
             )
             put(
                 "aliases",
                 kotlinx.serialization.json.JsonArray(
-                    listOf(entry.obj).filter { it.isNotBlank() }.map { kotlinx.serialization.json.JsonPrimitive(it) },
+                    (listOf(entry.obj) + entry.linkNames)
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .map { kotlinx.serialization.json.JsonPrimitive(it) },
                 ),
             )
             put("rawText", kotlinx.serialization.json.JsonPrimitive(entry.rawText))
@@ -226,6 +234,8 @@ object OracleOutputs {
 data class RecordedBatch(
     val promptDigest: String,
     val rawResponse: String,
+    /** 抽取之后的对照结果。空串表示没有合法替换。回放时再校验编号。 */
+    val factLinks: String = "",
 )
 
 /**

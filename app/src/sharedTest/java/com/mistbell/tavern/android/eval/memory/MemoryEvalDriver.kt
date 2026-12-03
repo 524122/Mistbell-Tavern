@@ -1,6 +1,7 @@
 package com.mistbell.tavern.android.eval.memory
 
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactLink
 import com.mistbell.tavern.android.data.api.model.truncateMemoryContent
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.entity.CharacterEntity
@@ -34,8 +35,11 @@ interface MemoryEvalPipeline {
     /** 真实 shouldExtractMemory 快速质量闸（过短的批次在真实链路里不会发起抽取） */
     fun shouldExtractMemory(dialogueText: String): Boolean
 
-    /** 真实 buildMemoryExtractionPrompt */
-    suspend fun buildMemoryExtractionPrompt(dialogueText: String): String
+    /** 真实 buildMemoryExtractionPrompt。knownFacts 是文末「已有事实」，空串表示还没有。 */
+    suspend fun buildMemoryExtractionPrompt(
+        dialogueText: String,
+        knownFacts: String = "",
+    ): String
 
     /** 真实「原始响应 → 解析 + 质量过滤」 */
     suspend fun parseAndValidateCandidates(rawResponse: String): List<MemoryExtractionService.MemoryCandidate>
@@ -390,10 +394,15 @@ class MemoryEvalDriver(
                 store.ack(storeBatchId)
                 return true
             }
-            val prompt = pipeline.buildMemoryExtractionPrompt(dialogueText)
+            val knownFacts =
+                MemoryExtractionService.knownFactsBlock(
+                    pipeline.memoriesInSession(ownerId, session.id),
+                )
+            val prompt = pipeline.buildMemoryExtractionPrompt(dialogueText, knownFacts)
             val raw = resolveRawOutput(planned, prompt)
             val effectiveRaw = config.extractionOutputOverride?.invoke(session.id, planned, prompt) ?: raw
-            val candidates = pipeline.parseAndValidateCandidates(effectiveRaw)
+            val parsed = pipeline.parseAndValidateCandidates(effectiveRaw)
+            val candidates = applyRecordedFactLinks(planned, parsed)
             if (candidates.isNotEmpty()) {
                 extractAndSave(batch, candidates)
             }
@@ -457,6 +466,18 @@ class MemoryEvalDriver(
                     "录制摘要=$recordedShort… 回放摘要=$replayShort…"
             }
             return recorded.rawResponse
+        }
+
+        /** 录制里的对照结果。编号必须仍在已有事实里，否则丢掉。ORACLE 没有这段。 */
+        private suspend fun applyRecordedFactLinks(
+            planned: MemoryEvalBatches.EvalBatch,
+            candidates: List<MemoryExtractionService.MemoryCandidate>,
+        ): List<MemoryExtractionService.MemoryCandidate> {
+            if (config.mode != ExtractionMode.RECORDED || candidates.isEmpty()) return candidates
+            val recorded = config.recording?.batch(session.id, planned.index) ?: return candidates
+            if (recorded.factLinks.isBlank()) return candidates
+            val memories = pipeline.memoriesInSession(ownerId, session.id)
+            return FactLink.apply(candidates, FactLink.parse(recorded.factLinks), memories)
         }
 
         /** 退化 (b)：每次保存后删掉当前记忆库的一半（按 id 隔一删一，走生产删除路径） */

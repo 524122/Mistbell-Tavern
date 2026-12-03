@@ -4,9 +4,10 @@ import com.mistbell.tavern.android.TavernApplication
 import com.mistbell.tavern.android.data.api.ChatMessage
 import com.mistbell.tavern.android.data.api.model.GroupChatContext
 import com.mistbell.tavern.android.data.api.model.MemoryStatus
-import com.mistbell.tavern.android.data.api.model.MemoryType
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
+import com.mistbell.tavern.android.data.memory.FactLifecycle
 import com.mistbell.tavern.android.data.memory.FactSource
+import com.mistbell.tavern.android.data.memory.newerReplacesStatement
 import com.mistbell.tavern.android.data.api.model.truncateMemoryContent
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.dao.MessageDao
@@ -558,15 +559,37 @@ object PromptBuilder {
         }
 
     // 记忆块 token 预算：占上下文长度的比例 + 上下限。
-    // 注入条数（最多 10 条）挡不住长正文——10 条各上千字足以顶掉整段历史，
-    // 只有 token 预算才是硬约束（上下文极小时不至于一点记忆都放不下，极大时也不放任膨胀）。
+    // 选择器按类型轮转，避免重要度高的几条把其余事实挤出预算；真正的硬约束仍是 token。
     private const val MEMORY_BLOCK_BUDGET_RATIO = 0.25
+    private const val KEYWORD_MEMORY_LIMIT = 3
+    private const val STRUCTURED_MEMORY_CANDIDATE_LIMIT = 24
     private const val MEMORY_BLOCK_MIN_TOKENS = 120
     private const val MEMORY_BLOCK_MAX_TOKENS = 1200
     private const val NANOS_PER_MILLISECOND = 1_000_000L
 
     /** 未归入任何分组的记忆统一收在这段标题下 */
     private const val FACTS_HEADER = "其他事实："
+
+    /**
+     * 注入给对话模型的结构化记忆说明。
+     * 抽取侧已经要求少收一次性闲聊、改口写明「已改为」；这里告诉模型怎么用这份清单。
+     */
+    private val STRUCTURED_MEMORY_GUIDE =
+        """
+        ## 已知事实
+        这是这场对话里仍然有效的事实，不是全部历史。
+        同一件事有多条时，以写明「已改为」的新取值为准。
+        没写在这里的一次性闲聊，不要当成长期事实。
+        用这些事实推进对话，不要向对方复述这份清单。
+        """.trimIndent()
+
+    /** 往事回响的说明：原句可能过时，和已知事实冲突时以已知事实为准。 */
+    private val RECALL_MEMORY_GUIDE =
+        """
+        ## 早先原句
+        下面是这场对话更早的原句，可能已经过时。
+        若与「已知事实」冲突，以已知事实为准。
+        """.trimIndent()
 
     // 记忆块的分组与注入顺序：归类后的事实比平铺一列更容易被模型分辨和引用
     private val MEMORY_GROUPS: Map<String, Set<String>> =
@@ -1872,7 +1895,7 @@ object PromptBuilder {
                 scope = MemoryScope.SESSION,
             )
         val structured = structuredMemoryBlock(db, query, window, contextTokenLimit)
-        val recall = recallBlock(db, query, window, structured.injectedContents)
+        val recall = recallBlock(db, query, window, structured.injectedContents, structured.suppressedObjects)
         return MemoryContext(
             structuredBlock = structured.block,
             recallBlock = recall.block,
@@ -1891,6 +1914,7 @@ object PromptBuilder {
         val block: ChatMessage?,
         val injectedContents: List<String>,
         val memoryIds: List<Long>,
+        val suppressedObjects: List<String> = emptyList(),
     )
 
     /**
@@ -1906,20 +1930,31 @@ object PromptBuilder {
         contextTokenLimit: Int,
     ): StructuredBlockOutcome {
         val memories = recallCandidates(db, window).map { it.toDomain() }
-        val selected = selectRelevantMemories(memories, query.userMessage)
+        val current = retainCurrentStatements(memories)
+        val suppressedObjects =
+            memories
+                .filter { older -> current.none { it.id == older.id } }
+                .map { FactLifecycle.normalize(FactLifecycle.snapshotOf(it).value) }
+                .filter { it.length >= FactLifecycle.MIN_CONTAINMENT_CHARS }
+                .distinct()
+        val selected = selectRelevantMemories(current, query.userMessage)
         // 记忆块按 token 预算裁剪：选择器已按重要度/相关性排好序，被裁掉的是最不重要的尾巴
-        val (text, injected) =
-            formatStructuredMemoryContext(selected, memoryBlockBudget(contextTokenLimit))
-        if (injected.isEmpty()) return StructuredBlockOutcome(null, emptyList(), emptyList())
+        val guideTokens = estimateTokens(STRUCTURED_MEMORY_GUIDE)
+        val factBudget = (memoryBlockBudget(contextTokenLimit) - guideTokens).coerceAtLeast(0)
+        val (text, injected) = formatStructuredMemoryContext(selected, factBudget)
+        if (injected.isEmpty()) {
+            return StructuredBlockOutcome(null, emptyList(), emptyList(), suppressedObjects)
+        }
 
         val accessedAt = Instant.now().toString()
         injected.map { it.id }.filter { it > 0 }.takeIf { it.isNotEmpty() }?.let {
             db.structuredMemoryDao().incrementAccessCount(it, accessedAt)
         }
         return StructuredBlockOutcome(
-            block = ChatMessage(role = "system", content = "## Known Information\n$text"),
+            block = ChatMessage(role = "system", content = "$STRUCTURED_MEMORY_GUIDE\n$text"),
             injectedContents = injected.map { it.content }.filter { it.isNotBlank() },
             memoryIds = injected.map { it.id },
+            suppressedObjects = suppressedObjects,
         )
     }
 
@@ -1966,13 +2001,14 @@ object PromptBuilder {
         query: MemoryRecallQuery,
         window: RecallWindow,
         injectedContents: List<String>,
+        suppressedObjects: List<String>,
     ): RecallOutcome =
         try {
             val vectorMemoryService = vectorMemoryServiceProvider()
             if (vectorMemoryService.available) {
-                hybridRecallBlock(db, query, window, injectedContents, vectorMemoryService)
+                hybridRecallBlock(db, query, window, injectedContents, suppressedObjects, vectorMemoryService)
             } else {
-                lexicalRecallBlock(db, query, window)
+                lexicalRecallBlock(db, query, window, suppressedObjects)
             }
         } catch (e: Exception) {
             android.util.Log.e("PromptBuilder", "Memory search failed: ${e.message}", e)
@@ -2012,6 +2048,7 @@ object PromptBuilder {
         query: MemoryRecallQuery,
         window: RecallWindow,
         injectedContents: List<String>,
+        suppressedObjects: List<String>,
         vectorMemoryService: VectorMemoryService,
     ): RecallOutcome {
         val settings = hybridRecallSettings(db)
@@ -2053,7 +2090,7 @@ object PromptBuilder {
                 topK = settings.topK,
                 similarityThreshold = settings.similarityThreshold,
                 nowEpochMs = System.currentTimeMillis(),
-            )
+            ).filterNot { echoesOldObject(it.candidate.content, suppressedObjects) }
 
         val diagnostics =
             RecallDiagnostics(
@@ -2194,6 +2231,7 @@ object PromptBuilder {
         db: AppDatabase,
         query: MemoryRecallQuery,
         window: RecallWindow,
+        suppressedObjects: List<String>,
     ): RecallOutcome {
         // 无 embedding API：诚实的关键词词法召回（OMate 式历史全文检索思路）
         val lexical = LexicalMemoryService(TavernApplication.instance)
@@ -2203,7 +2241,7 @@ object PromptBuilder {
                 window = window,
                 query = query.userMessage,
                 extraExcludedIds = supersededSourceExcludeIds(db, window),
-            )
+            ).filterNot { echoesOldObject(it.content, suppressedObjects) }
         val lexicalLatencyMs = (System.nanoTime() - startedAt) / NANOS_PER_MILLISECOND
         val diagnostics =
             RecallDiagnostics(
@@ -2234,40 +2272,69 @@ object PromptBuilder {
         if (memories.isEmpty()) return emptyList()
 
         val result = linkedMapOf<Long, StructuredMemory>()
-
-        memories
-            .filter { it.importance >= 8 }
-            .sortedWith(memoryComparator())
-            .take(5)
-            .forEach { result[it.stableKey()] = it }
-
-        memories
-            .filter { it.stableKey() !in result }
-            .filter { it.importance >= 6 && it.memoryType.lowercase() in profileMemoryTypes }
-            .sortedWith(memoryComparator())
-            .take(3)
-            .forEach { result[it.stableKey()] = it }
-
         val keywordTokens = extractQueryTokens(userMessage)
         if (keywordTokens.isNotEmpty()) {
             memories
-                .filter { it.stableKey() !in result }
                 .mapNotNull { memory ->
                     val score = keywordMatchScore(memory, keywordTokens)
                     if (score > 0) memory to score else null
                 }
                 .sortedWith(
                     compareByDescending<Pair<StructuredMemory, Int>> { it.second }
+                        .thenByDescending { it.first.statesReplacement() }
                         .thenByDescending { it.first.importance }
                         .thenByDescending { it.first.updatedAt },
                 )
-                .take(3)
+                .take(KEYWORD_MEMORY_LIMIT)
                 .forEach { result[it.first.stableKey()] = it.first }
         }
 
-        return result.values
-            .sortedWith(memoryComparator())
-            .take(10)
+        val freshFirst =
+            compareByDescending<StructuredMemory> { it.statesReplacement() }
+                .thenByDescending { it.importance }
+                .thenByDescending { it.updatedAt }
+        val byType =
+            memories
+                .filter { it.stableKey() !in result }
+                .groupBy { it.memoryType.lowercase() }
+                .mapValues { (_, items) -> items.sortedWith(freshFirst) }
+        val types = byType.keys.sorted()
+        var round = 0
+        while (result.size < STRUCTURED_MEMORY_CANDIDATE_LIMIT && byType.values.any { round < it.size }) {
+            for (type in types) {
+                val item = byType[type]?.getOrNull(round) ?: continue
+                if (result.size >= STRUCTURED_MEMORY_CANDIDATE_LIMIT) break
+                result.putIfAbsent(item.stableKey(), item)
+            }
+            round++
+        }
+        return result.values.toList()
+    }
+
+    /** 同一主体里被更新盖过的旧说法不进入选择。较新的一条留在列表前面。 */
+    private fun retainCurrentStatements(memories: List<StructuredMemory>): List<StructuredMemory> {
+        val newestFirst = memories.sortedByDescending { it.updatedAt }
+        val kept = mutableListOf<StructuredMemory>()
+        for (memory in newestFirst) {
+            val older = FactLifecycle.snapshotOf(memory)
+            val hidden =
+                kept.any { newer ->
+                    newerReplacesStatement(
+                        FactLifecycle.snapshotOf(newer),
+                        older,
+                        newer.tags,
+                        memory.tags,
+                    )
+                }
+            if (!hidden) kept += memory
+        }
+        return kept
+    }
+
+    private fun echoesOldObject(content: String, objects: List<String>): Boolean {
+        if (objects.isEmpty()) return false
+        val text = FactLifecycle.normalize(content)
+        return objects.any { text.contains(it) }
     }
 
     /** 记忆块 token 预算：占上下文长度的比例，钳制在上下限内（取值理由见常量注释） */
@@ -2414,13 +2481,13 @@ object PromptBuilder {
             .thenByDescending { it.accessCount }
             .thenByDescending { it.updatedAt }
 
+    /** 改口句优先占该类型的名额，避免新说法被同类型的旧高重要度条目挤出预算。 */
+    private fun StructuredMemory.statesReplacement(): Boolean =
+        content.contains("已改为") || content.contains("不再")
+
     private fun StructuredMemory.stableKey(): Long = if (id > 0) id else content.hashCode().toLong()
 
     private fun Char.isCjk(): Boolean = this in '\u4e00'..'\u9fff'
-
-    // profile 类的定义收敛到 MemoryType.PROFILE_TYPES：写侧（抽取落库的作用域）与这里
-    // 必须用同一份——两处各写一份就会出现"选择器优待的类型其实召回不到"
-    private val profileMemoryTypes: Set<String> = MemoryType.PROFILE_TYPES
 
     /**
      * 构建混合召回上下文（用于 Prompt 注入）。
@@ -2446,7 +2513,7 @@ object PromptBuilder {
 
         val text =
             buildString {
-                appendLine("## Relevant Past Conversations")
+                appendLine(RECALL_MEMORY_GUIDE)
                 relevantResults.forEachIndexed { index, result ->
                     val annotation =
                         result.candidate.vectorScore?.let { "similarity: ${(it * 100).toInt()}%" }

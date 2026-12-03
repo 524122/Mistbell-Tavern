@@ -35,24 +35,24 @@ name, likes, dislikes, prefers, wants, boundary, afraid_of, promised, located_at
 fact, event, emotion, core, preference, identity, relationship, goal, note, character_info, item, location
 
 **提取规则：**
-1. **范围**：身份、稳定偏好、长期边界、关系、目标、承诺、已确认设定、有持续影响的事件
-2. **忽略**：临时情绪、空泛承诺、纯状态栏（HP/坐标/姿势）、礼貌用语、复述
-3. **格式**：
+1. **只留以后还会用到的事实**：身份、稳定偏好、长期边界、关系、目标、承诺、已确认设定、会改变后续行为的事件
+2. **不要提取**：只发生一次的闲聊。谁今晚来没来、谁和好了、随手送了几串、随口编的歌谣、客套、天气、临时情绪、空泛承诺、纯状态栏（HP/坐标/姿势）、把同一事实换个说法再说一遍
+3. **relation**：必须先用上面名单里的词。对不上就丢掉这条，不要用 other 充数。other 只在这条事实值得长期记住、名单里确实没有对应关系时使用，整段最多 1 条
+4. **改口**：只输出新的这一条。relation 沿用原来的关系，不要改成 other。object 只写新取值。rawText 必须同时有旧取值原文、新取值和「已改为」。tags 与 aliases 都要带上旧取值
+5. **格式**：
+   - object 是短取值（人名、地名、物品、偏好），不要写整句；整句放 rawText
    - rawText 用第三人称陈述，主语 user 保留英文
    - 一条记忆一个原子事实，不要合并
    - 方括号内的设定信息要提取（地名/身份/境界/职位）
-4. **特殊处理**：
-   - 角色"告诉"user 某事 → relation 用 `told_user`
+6. **特殊处理**：
+   - 角色告诉 user 某事 → relation 用 `told_user`
    - user 自述或已确认 → 视为 user 属性
-   - 事件有时间线索（明天/上周）→ 写进 rawText
-   - 与已有记忆冲突 → rawText 显式写"已改为"
-5. **数量**：整段最多 10 条，优先 importance ≥ 0.6
+7. **数量**：这一小段最多 3 条。没有长期事实就返回空数组
 
-**importance 标尺：**
+**importance 标尺（只给决定要留的条目）：**
 - 0.85-1.0：重大创伤、生死、誓言、核心身份
 - 0.7-0.85：身份、长期边界、明确目标、关键承诺
-- 0.5-0.7：稳定偏好、重要关系、项目状态、持续影响的事件
-- 0.35-0.5：一般背景、一次性事件、世界设定细节
+- 0.5-0.7：稳定偏好、重要关系、持续影响的设定
 
 **示例：**
 "我叫墨轩" → {"subject":"user","relation":"name","object":"墨轩","memoryType":"identity","importance":0.9,"tags":["名字","身份"],"aliases":["墨轩","名字"],"rawText":"user 的名字是墨轩"}
@@ -62,6 +62,12 @@ fact, event, emotion, core, preference, identity, relationship, goal, note, char
 "[凌月璃♀人族-玉臀宗长老-元婴]" → {"subject":"凌月璃","relation":"member_of","object":"玉臀宗","memoryType":"character_info","importance":0.75,"tags":["玉臀宗","长老","元婴"],"aliases":["凌月璃","玉臀宗长老"],"rawText":"凌月璃是玉臀宗长老，元婴期修为"}
 
 "艾琳说：我欠你一次人情" → {"subject":"艾琳","relation":"told_user","object":"欠 user 一次人情","memoryType":"relationship","importance":0.7,"tags":["人情","承诺"],"aliases":["欠人情"],"rawText":"艾琳说欠 user 一次人情"}
+
+"我搬出柳河小区，现在住望江阁" → {"subject":"user","relation":"located_at","object":"望江阁","memoryType":"location","importance":0.7,"tags":["住址","柳河小区","望江阁"],"aliases":["柳河小区","望江阁"],"rawText":"user 的住处已改为望江阁，不再住柳河小区","sourceTurn":2}
+
+"芒果我以前过敏，上月复查说脱敏了" → {"subject":"user","relation":"afraid_of","object":"已脱敏","memoryType":"fact","importance":0.75,"tags":["过敏","芒果","已脱敏"],"aliases":["芒果","已脱敏"],"rawText":"user 对芒果过敏，已改为上月复查说已脱敏","sourceTurn":2}
+
+"昨晚吵架的小情侣和好了，男方买了十串" → 不提取
 
 无可提取内容返回 `{"triplets": []}`
 
@@ -80,13 +86,16 @@ fact, event, emotion, core, preference, identity, relationship, goal, note, char
 - 方括号内设定信息（地名/身份/境界/职位）
 
 **忽略：**
-- 临时情绪/状态栏/礼貌用语/复述
+- 一次性闲聊（谁今晚来没来、谁和好了、随手送礼、随口歌谣、客套、天气）
+- 临时情绪/状态栏/礼貌用语/把同一事实换个说法再说一遍
 
 **规则：**
-- rawText 用第三人称，主语 user 保留英文
-- 一条一个事实，最多 10 条
+- rawText 用第三人称，主语 user 保留英文；object 只写短取值
+- 这一小段最多 3 条；没有长期事实就返回空数组
+- relation 先用名单。对不上就丢掉，不要用 other 充数。other 整段最多 1 条
+- 改口仍用原 relation，不要改成 other。object 只写新取值。rawText 必须同时有旧取值、「已改为」和新取值。tags 带上旧取值
 - 角色告诉 user → relation 用 `told_user`
-- importance：0.9=核心身份/誓言，0.7=边界/目标，0.5=偏好/关系，0.35=一般事实
+- importance：0.9=核心身份/誓言，0.7=边界/目标，0.5=偏好/关系。一次性事件不要提取
 
 **示例：**
 "我叫墨轩" → {"subject":"user","relation":"name","object":"墨轩","memoryType":"identity","importance":0.9,"tags":["名字"],"aliases":["墨轩"],"rawText":"user 的名字是墨轩"}
@@ -153,7 +162,7 @@ fact, event, emotion, core, preference, identity, relationship, goal, note, char
 2. **约束前置**：relation/memoryType 可选值提前列出
 3. **示例精简**：保留最典型的 4 个，去掉冗余
 4. **强调 JSON**：多处提醒"无解释/无 Markdown"，减少截断风险
-5. **数量控制**：明确"最多 10 条"，避免输出过长被截断
+5. **数量控制**：这一小段最多 3 条；一次性闲聊不提取；`other` 整段最多 1 条
 6. **极简版本**：token 消耗降低约 40%，适合高频调用
 
 ## 测试验证

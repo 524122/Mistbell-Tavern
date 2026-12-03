@@ -10,6 +10,7 @@ import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.api.model.StructuredMemory
 import com.mistbell.tavern.android.data.api.withCallOverrides
 import com.mistbell.tavern.android.data.memory.FactLifecycle
+import com.mistbell.tavern.android.data.memory.FactLink
 import com.mistbell.tavern.android.data.memory.FactSource
 import com.mistbell.tavern.android.data.repository.SessionMutationLocks
 import com.mistbell.tavern.android.data.repository.StructuredMemoryRepository
@@ -41,6 +42,39 @@ class MemoryExtractionService(
         /** 空正文重试时追加：部分模型会把输出预算全花在思考过程上，导致 JSON 正文为空 */
         private const val NO_REASONING_SUFFIX =
             "\n\n注意：直接输出上述 JSON，不要输出任何思考、分析或解释过程。"
+
+        private const val KNOWN_FACT_LIMIT = 40
+        private const val KNOWN_FACT_VALUE_CHARS = 40
+
+        /** 提示词末尾的「已有事实」。编号是记忆 id，模型用 replaces 点名。只列仍有效的，最多 40 条，取编号最大的。 */
+        internal fun knownFactsBlock(memories: List<StructuredMemory>): String {
+            val lines =
+                memories
+                    .filter { it.status == MemoryStatus.ACTIVE }
+                    .sortedBy { it.id }
+                    .takeLast(KNOWN_FACT_LIMIT)
+                    .mapNotNull { knownFactLine(it) }
+            if (lines.isEmpty()) return ""
+            return buildString {
+                appendLine("## 已有事实")
+                appendLine(
+                    "若新事实替换下面某一条，在该 triplet 加 \"replaces\": 编号。relation 沿用那一条，object 只写新取值。没有替换就不要写 replaces。",
+                )
+                append(lines.joinToString("\n"))
+            }
+        }
+
+        private fun knownFactLine(memory: StructuredMemory): String? {
+            val data = memory.structuredData ?: return null
+            val obj = runCatching { Json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return null
+            val subject = obj["subject"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val relation = obj["relation"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val value = obj["object"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (subject.isEmpty() && value.isEmpty()) return null
+            return "#${memory.id} ${oneLine(subject)} | ${oneLine(relation)} | ${oneLine(value).take(KNOWN_FACT_VALUE_CHARS)}"
+        }
+
+        private fun oneLine(text: String): String = text.replace("|", " ").replace("\n", " ").trim()
     }
 
     /** 一轮待抽取对话：群聊"让TA继续"等场景没有用户消息，userMessage 为空串 */
@@ -101,11 +135,11 @@ class MemoryExtractionService(
      *
      * @return 通过质量校验的候选（未做去重；去重依赖库内现状，属阶段 2）
      */
-    @Suppress("UnusedParameter")
     suspend fun extractValidatedCandidates(
         turns: List<DialogueTurn>,
         ownerId: String,
         config: LlmConfig?,
+        sessionId: String? = null,
     ): List<MemoryCandidate> =
         withContext(Dispatchers.IO) {
             val dialogueText = buildDialogueText(turns)
@@ -122,12 +156,18 @@ class MemoryExtractionService(
             }
 
             try {
-                val candidates = extractMemoryCandidatesWithLLM(dialogueText, config)
+                val knownFacts =
+                    if (sessionId.isNullOrBlank()) {
+                        ""
+                    } else {
+                        knownFactsForSession(ownerId, sessionId)
+                    }
+                val candidates = extractMemoryCandidatesWithLLM(dialogueText, config, knownFacts)
                 if (candidates.isEmpty()) {
                     Log.d(TAG, "No memory candidates returned")
                     return@withContext emptyList()
                 }
-                candidates
+                linkAgainstKnownFacts(candidates, ownerId, sessionId, config)
             } catch (e: Exception) {
                 Log.e(TAG, "Memory extraction failed: ${e.message}", e)
                 // 让持久化抽取队列感知失败并保留 inflight 批次；若在这里吞掉异常，
@@ -219,6 +259,8 @@ class MemoryExtractionService(
                     relation = candidate.relation,
                     value = candidate.objValue,
                     content = candidate.content,
+                    linkNames = candidate.tags + candidate.aliases,
+                    replacesId = candidate.replacesId,
                 ),
             active =
                 existing
@@ -280,13 +322,14 @@ class MemoryExtractionService(
     private suspend fun extractMemoryCandidatesWithLLM(
         dialogueText: String,
         llmConfig: LlmConfig,
+        knownFacts: String,
     ): List<MemoryCandidate> {
-        val prompt = buildMemoryExtractionPrompt(dialogueText)
+        val prompt = buildMemoryExtractionPrompt(dialogueText, knownFacts)
         // 本次调用的采样覆盖显式进入 requestOverrides（Gemini 的键由 withCallOverrides 转成
         // generationConfig），避免持久化 request 里的旧 max_tokens/maxOutputTokens 把 4096 压回旧值。
         val config =
             llmConfig.withCallOverrides(
-                // 抽取温度低（结构化任务）；输出预算必须容纳「最多 10 条 triplet + tags/aliases」
+                // 抽取温度低（结构化任务）；输出预算必须容纳「最多 3 条 triplet + tags/aliases」
                 // 的完整 JSON：过小的预算会让 JSON 写到一半被截断，解析失败后整轮 0 条（静默丢记忆）
                 temperature = 0.2,
                 maxTokens = 4096,
@@ -299,6 +342,32 @@ class MemoryExtractionService(
 
         val response = requestExtraction(config, prompt)
         return parseAndValidateCandidates(response)
+    }
+
+    /** 抽取之后的短对照。格式不对或调用失败就保持原候选，不改旧记忆。 */
+    private suspend fun linkAgainstKnownFacts(
+        candidates: List<MemoryCandidate>,
+        ownerId: String,
+        sessionId: String?,
+        llmConfig: LlmConfig,
+    ): List<MemoryCandidate> {
+        if (sessionId.isNullOrBlank()) return candidates
+        val memories = memoriesForSession(ownerId, sessionId)
+        if (FactLink.shownFacts(memories).isEmpty()) return candidates
+        val raw =
+            try {
+                val config =
+                    llmConfig.withCallOverrides(
+                        temperature = 0.2,
+                        maxTokens = 512,
+                        disableThinking = true,
+                    )
+                requestExtraction(config, FactLink.prompt(memories, candidates))
+            } catch (e: Exception) {
+                Log.w(TAG, "Fact link skipped: ${e.message}")
+                return candidates
+            }
+        return FactLink.apply(candidates, FactLink.parse(raw), memories)
     }
 
     /**
@@ -357,7 +426,20 @@ class MemoryExtractionService(
     }
 
     // internal：录制测试要用同一份提示词生成抽取输出，回放时再校验提示词摘要一致
-    internal suspend fun buildMemoryExtractionPrompt(dialogueText: String): String {
+    internal suspend fun memoriesForSession(
+        ownerId: String,
+        sessionId: String,
+    ): List<StructuredMemory> = structuredMemoryRepository.getMemoriesByOwnerAndSession(ownerId, sessionId)
+
+    internal suspend fun knownFactsForSession(
+        ownerId: String,
+        sessionId: String,
+    ): String = knownFactsBlock(memoriesForSession(ownerId, sessionId))
+
+    internal suspend fun buildMemoryExtractionPrompt(
+        dialogueText: String,
+        knownFacts: String = "",
+    ): String {
         val customPrompt =
             withContext(Dispatchers.IO) {
                 db.settingsDao().getValue("memory_extraction_prompt")
@@ -368,7 +450,8 @@ class MemoryExtractionService(
                 ?.takeUnless { looksMojibake(it) }
                 ?: getDefaultPrompt()
 
-        return template.replace("%s", dialogueText)
+        val filled = template.replace("%s", dialogueText)
+        return if (knownFacts.isBlank()) filled else "$filled\n\n$knownFacts"
     }
 
     private fun getDefaultPrompt(): String {
@@ -387,7 +470,8 @@ class MemoryExtractionService(
                   "tags": ["2-6个关键词"],
                   "aliases": ["0-4个别名/同义说法"],
                   "rawText": "10-80字第三人称陈述",
-                  "sourceTurn": 1
+                  "sourceTurn": 1,
+                  "replaces": null
                 }
               ]
             }
@@ -399,25 +483,26 @@ class MemoryExtractionService(
             fact, event, emotion, core, preference, identity, relationship, goal, note, character_info, item, location
 
             **提取规则：**
-            1. **范围**：身份、稳定偏好、长期边界、关系、目标、承诺、已确认设定、有持续影响的事件
-            2. **忽略**：临时情绪、空泛承诺、纯状态栏（HP/坐标/姿势）、礼貌用语、复述
-            3. **格式**：
-               - rawText 用第三人称陈述，主语 user 保留英文
+            1. **只留以后还会用到的事实**：身份、稳定偏好、长期边界、关系、目标、承诺、已确认设定、会改变后续行为的事件
+            2. **不要提取**：没有具体专名的场面闲聊。谁今晚来没来、谁和好了、随手送了几串、随口编的歌谣、客套、天气、临时情绪、空泛承诺、纯状态栏（HP/坐标/姿势）、把同一事实换个说法再说一遍
+            3. **要提取的一次性事件**：带具体人名、地名、职业、物品、病症或数字的事要留下，哪怕只发生过一次。例如举灯牌求婚、搬家、换工作、确诊过敏
+            4. **relation**：必须先用上面名单里的词。对不上就丢掉这条，不要用 other 充数。other 只在这条事实值得长期记住、名单里确实没有对应关系时使用，整段最多 1 条
+            5. **改口**：每条 triplet 都必须有 replaces。没有替换写 null。文末「已有事实」里有被换掉的那一条时，replaces 写它的编号，relation 沿用那一条，object 只写新取值，不要再输出旧条。rawText 写出旧取值、新取值和「已改为」
+            6. **格式**：
+               - object 用原话里的完整取值，不要缩写或改写。职业写「小学美术老师」不要写成「美术」；住址写全小区名；物品写全名称
+               - rawText 用第三人称陈述，主语 user 保留英文，并且必须原样包含 object，以及原句里的地名、数字、物品名
                - 一条记忆一个原子事实，不要合并
                - 方括号内的设定信息要提取（地名/身份/境界/职位）
-            4. **特殊处理**：
-               - 角色"告诉"user 某事 → relation 用 told_user
+            7. **特殊处理**：
+               - 角色告诉 user 某事 → relation 用 told_user
                - user 自述或已确认 → 视为 user 属性
-               - 事件有时间线索（明天/上周）→ 写进 rawText
-               - 与已有记忆冲突 → rawText 显式写"已改为"
-            5. **数量**：整段最多 10 条，优先 importance ≥ 0.6
-            6. **来源**：对话片段按 [轮 N] 标注。每条事实加 sourceTurn 为该事实出现的轮次 N（从 1 起）。不确定就省略该字段。
+            8. **数量**：这一小段最多 3 条。没有要留的事实就返回空数组
+            9. **来源**：对话片段按 [轮 N] 标注。每条事实加 sourceTurn 为该事实出现的轮次 N（从 1 起）。不确定就省略该字段。
 
-            **importance 标尺：**
+            **importance 标尺（只给决定要留的条目）：**
             - 0.85-1.0：重大创伤、生死、誓言、核心身份
             - 0.7-0.85：身份、长期边界、明确目标、关键承诺
-            - 0.5-0.7：稳定偏好、重要关系、项目状态、持续影响的事件
-            - 0.35-0.5：一般背景、一次性事件、世界设定细节
+            - 0.5-0.7：稳定偏好、重要关系、持续影响的设定
 
             **示例：**
             "我叫墨轩" → {"subject":"user","relation":"name","object":"墨轩","memoryType":"identity","importance":0.9,"tags":["名字","身份"],"aliases":["墨轩","名字"],"rawText":"user 的名字是墨轩","sourceTurn":1}
@@ -427,6 +512,16 @@ class MemoryExtractionService(
             "[凌月璃♀人族-玉臀宗长老-元婴]" → {"subject":"凌月璃","relation":"member_of","object":"玉臀宗","memoryType":"character_info","importance":0.75,"tags":["玉臀宗","长老","元婴"],"aliases":["凌月璃","玉臀宗长老"],"rawText":"凌月璃是玉臀宗长老，元婴期修为"}
 
             "艾琳说：我欠你一次人情" → {"subject":"艾琳","relation":"told_user","object":"欠 user 一次人情","memoryType":"relationship","importance":0.7,"tags":["人情","承诺"],"aliases":["欠人情"],"rawText":"艾琳说欠 user 一次人情"}
+
+            "我在城南小学教书，教的是美术" → {"subject":"user","relation":"role_is","object":"小学美术老师","memoryType":"identity","importance":0.75,"tags":["职业","城南小学"],"aliases":["美术老师"],"rawText":"user 在城南小学教书，教的是美术","sourceTurn":1}
+
+            "我搬出柳河小区，现在住望江阁"（已有事实 #4 是柳河小区）→ {"subject":"user","relation":"located_at","object":"望江阁","memoryType":"location","importance":0.7,"tags":["住址","柳河小区","望江阁"],"aliases":["柳河小区","望江阁"],"rawText":"user 的住处已改为望江阁，不再住柳河小区","sourceTurn":2,"replaces":4}
+
+            "芒果我以前过敏，上月复查说脱敏了" → {"subject":"user","relation":"afraid_of","object":"已脱敏","memoryType":"fact","importance":0.75,"tags":["过敏","芒果","已脱敏"],"aliases":["芒果","已脱敏"],"rawText":"user 对芒果过敏，已改为上月复查说已脱敏","sourceTurn":2}
+
+            "上礼拜有个小伙在摊前举灯牌求婚" → {"subject":"小伙","relation":"other","object":"举灯牌求婚","memoryType":"event","importance":0.6,"tags":["灯牌","求婚"],"aliases":["灯牌"],"rawText":"有个小伙在摊前举灯牌求婚","sourceTurn":1}
+
+            "昨晚吵架的小情侣和好了，男方买了十串" → 不提取
 
             无可提取内容返回 {"triplets": []}
 
@@ -489,6 +584,11 @@ class MemoryExtractionService(
                             obj["tags"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
                                 ?.filter { it.isNotBlank() }
                                 ?: emptyList(),
+                        aliases =
+                            obj["aliases"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                                ?.filter { it.isNotBlank() }
+                                ?.distinct()
+                                ?: emptyList(),
                         keywords =
                             buildList {
                                 add(subject)
@@ -499,6 +599,7 @@ class MemoryExtractionService(
                                 }
                             }.filter { it.isNotBlank() }.distinct(),
                         sourceTurn = MemoryExtractionJson.readSourceTurn(obj),
+                        replacesId = MemoryExtractionJson.readReplaces(obj),
                     )
                 }.getOrNull()
             }
@@ -747,6 +848,8 @@ class MemoryExtractionService(
         val tags: List<String>,
         val keywords: List<String>,
         val sourceTurn: Int? = null,
+        val aliases: List<String> = emptyList(),
+        val replacesId: Long? = null,
     )
 }
 
@@ -764,6 +867,15 @@ internal object MemoryExtractionJson {
         val element = obj["sourceTurn"] ?: obj["source_turn"] ?: return null
         val primitive = runCatching { element.jsonPrimitive }.getOrNull() ?: return null
         return FactSource.parseSourceTurn(primitive.intOrNull) ?: FactSource.parseSourceTurn(primitive.contentOrNull)
+    }
+
+    /** triplet 上的 replaces：已有事实编号。缺键或非法则不点名。 */
+    fun readReplaces(obj: kotlinx.serialization.json.JsonObject): Long? {
+        val element = obj["replaces"] ?: return null
+        val primitive = runCatching { element.jsonPrimitive }.getOrNull() ?: return null
+        return primitive.contentOrNull?.trim()?.toLongOrNull()
+            ?: primitive.intOrNull?.toLong()
+            ?: primitive.doubleOrNull?.toLong()
     }
 
     /** 剥代码围栏、剥离 JSON 前后的说明文字/推理残留、去掉尾随逗号 */

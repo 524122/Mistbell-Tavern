@@ -42,8 +42,11 @@ internal class DeviceMemoryEvalPipeline(
 
     override fun shouldExtractMemory(dialogueText: String): Boolean = service.shouldExtractMemory(dialogueText)
 
-    override suspend fun buildMemoryExtractionPrompt(dialogueText: String): String {
-        val prompt = service.buildMemoryExtractionPrompt(dialogueText)
+    override suspend fun buildMemoryExtractionPrompt(
+        dialogueText: String,
+        knownFacts: String,
+    ): String {
+        val prompt = service.buildMemoryExtractionPrompt(dialogueText, knownFacts)
         check(prompt.startsWith(DEFAULT_PROMPT_PREFIX)) {
             "设备侧抽取提示词不是默认模板（可能读到用户自定义的 memory_extraction_prompt 设置，" +
                 "评测数字会被污染）：开头=${prompt.take(40)}"

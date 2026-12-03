@@ -137,7 +137,10 @@ internal class JvmMemoryEvalPipeline(
 
     override fun shouldExtractMemory(dialogueText: String): Boolean = service.shouldExtractMemory(dialogueText)
 
-    override suspend fun buildMemoryExtractionPrompt(text: String): String = service.buildMemoryExtractionPrompt(text)
+    override suspend fun buildMemoryExtractionPrompt(
+        text: String,
+        knownFacts: String,
+    ): String = service.buildMemoryExtractionPrompt(text, knownFacts)
 
     override suspend fun parseAndValidateCandidates(raw: String): List<Parsed> = service.parseAndValidateCandidates(raw)
 

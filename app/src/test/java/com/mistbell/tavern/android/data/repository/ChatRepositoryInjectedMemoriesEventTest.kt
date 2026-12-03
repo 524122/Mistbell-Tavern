@@ -99,7 +99,7 @@ class ChatRepositoryInjectedMemoriesEventTest {
                 // 注入清单与发给模型的提示词逐条对上（溯源字段与实际注入一致）
                 val promptBody = fakeLlm.lastRequestBody()
                 assertNotNull(promptBody)
-                assertTrue("结构化记忆块应出现在提示词里", promptBody?.contains("## Known Information") == true)
+                assertTrue("结构化记忆块应出现在提示词里", promptBody?.contains("## 已知事实") == true)
                 for (content in listOf("用户最爱吃北京烤鸭", "用户住在朝阳区的老胡同")) {
                     assertTrue("注入的记忆正文应出现在提示词里：$content", promptBody?.contains(content) == true)
                 }

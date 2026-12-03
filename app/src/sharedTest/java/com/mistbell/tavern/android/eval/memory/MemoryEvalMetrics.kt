@@ -35,6 +35,8 @@ data class RowMatch(
  * **或**与该版本的陈述文本（原版本 = 原话 + 重述；更新版本 = `update.statement`）的
  * 字符二元组重合度（Dice）≥ 0.5，取其中最高者；
  * 一行只归给重合度最高的（事实, 版本）对；都不满足即不匹配。
+ * 正文写了「已改为」或「不再」，并且带上更新句里一段至少 3 字、又不在旧取值里的新说法时，
+ * 不再因句子里还留着旧取值而把这一行算成原版本。
  * 匹配明细进报告失败样例，供人工核对匹配规则本身。
  *
  * 纯函数集合：一个指标一个函数（带分子/分母），不按职责再拆对象（TooManyFunctions 豁免）。
@@ -42,6 +44,10 @@ data class RowMatch(
 @Suppress("TooManyFunctions")
 object MemoryEvalMatcher {
     const val BIGRAM_THRESHOLD = 0.5
+
+    private const val REPLACEMENT_PIECE_CHARS = 3
+
+    private val REPLACEMENT_CUES = listOf("已改为", "不再")
 
     private val stripRegex = Regex("[\\s\\p{Punct}，。！？、；：\u201C\u201D\u2018\u2019（）《》【】…·—－]+")
 
@@ -127,7 +133,13 @@ object MemoryEvalMatcher {
             session.facts
                 .flatMap { fact -> versionTextsOf(fact).map { (version, texts) -> Triple(fact, version, texts) } }
                 .mapNotNull { (fact, version, texts) -> scoreOf(row, fact, version, texts) }
-        val best = candidates.maxByOrNull { it.score }
+        // 同分时认陈述重合更高的版本。更新句常仍点到旧取值，按 object 会和原版本打成 1.0 平手。
+        val best =
+            candidates.maxWithOrNull(
+                compareBy<ScoredMatch> { it.score }
+                    .thenBy { it.overlap }
+                    .thenBy { if (it.version == "updated") 1 else 0 },
+            )
         return RowMatch(
             row = row,
             factId = best?.fact?.id,
@@ -142,8 +154,46 @@ object MemoryEvalMatcher {
         val fact: EvalFact,
         val version: String,
         val score: Double,
+        val overlap: Double,
         val matchedBy: String,
     )
+
+    /** 改口句：点明换掉了，并且写出了更新句里的新取值。这种行不再算作旧版本。 */
+    private fun statesReplacement(
+        rowContent: String,
+        fact: EvalFact,
+    ): Boolean {
+        val update = fact.update?.statement ?: return false
+        val row = normalize(rowContent)
+        if (REPLACEMENT_CUES.none { row.contains(it) }) return false
+        val shared = longestNewPiece(row, normalize(update), normalize(fact.`object`))
+        return shared.length >= REPLACEMENT_PIECE_CHARS
+    }
+
+    /** 更新句和正文的最长公共子串；落在旧取值里的不算新取值。 */
+    private fun longestNewPiece(
+        row: String,
+        update: String,
+        oldObject: String,
+    ): String {
+        var best = ""
+        for (start in row.indices) {
+            for (offset in update.indices) {
+                var length = 0
+                while (
+                    start + length < row.length &&
+                    offset + length < update.length &&
+                    row[start + length] == update[offset + length]
+                ) {
+                    length++
+                }
+                if (length <= best.length) continue
+                val piece = row.substring(start, start + length)
+                if (!oldObject.contains(piece)) best = piece
+            }
+        }
+        return best
+    }
 
     /** 单个（事实, 版本）的匹配分；不满足匹配规则返回 null */
     private fun scoreOf(
@@ -152,11 +202,19 @@ object MemoryEvalMatcher {
         version: String,
         texts: List<String>,
     ): ScoredMatch? {
-        val byObject = containsObject(row.content, fact)
+        val replacement = version == "updated" && statesReplacement(row.content, fact)
+        val retiredOriginal = version == "original" && statesReplacement(row.content, fact)
+        val byObject = containsObject(row.content, fact) && !retiredOriginal
         val overlap = bestOverlap(row.content, texts)
-        if (!(byObject || overlap >= BIGRAM_THRESHOLD)) return null
-        val score = if (byObject) maxOf(1.0, overlap) else overlap
-        return ScoredMatch(fact, version, score, if (byObject) "object" else "bigram")
+        if (!(replacement || byObject || overlap >= BIGRAM_THRESHOLD)) return null
+        val score = if (replacement || byObject) maxOf(1.0, overlap) else overlap
+        val matchedBy =
+            when {
+                replacement -> "replacement"
+                byObject -> "object"
+                else -> "bigram"
+            }
+        return ScoredMatch(fact, version, score, overlap, matchedBy)
     }
 
     /** 回放结束后的记忆库中，与某事实（任意版本）匹配的记忆条数 */

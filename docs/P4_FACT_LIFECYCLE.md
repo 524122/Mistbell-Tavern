@@ -55,11 +55,11 @@
 
 ## 可变关系
 
-规范化（去空白、去标点、去下划线、转小写）之后：
+有键且不在多值表里的关系都是单值：同一主体、同一关系、取值变了，作废未锁定的旧条。住址、职业、过敏这类都走这条，不再靠一张短白名单。
 
-`name` `likes` `dislikes` `prefers` `wants` `boundary` `afraidof` `locatedat` `memberof` `roleis` `titleis`
+多值关系（规范化后）默认并存：`owns` `likes` `dislikes` `prefers` `has` `keeps` `plans` `witnessed` `collects` `told_user` `has_item` `promised` `confirmed`。新正文点名了某条旧取值（整段，或只属于它的末尾两字），才只作废那一条。`other` 不生成键。
 
-不在这张表里的关系一律并存。文本相似度只在没有三元组时使用，而且只用来跳过近重复。
+文本相似度在没有三元组时只用来跳过近重复，不作废。
 
 ## 锁定
 

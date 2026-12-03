@@ -6,6 +6,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import androidx.room.InvalidationTracker
 import androidx.room.RoomDatabase
+import com.mistbell.tavern.android.data.api.model.MemoryStatus
 import com.mistbell.tavern.android.data.local.AppDatabase
 import com.mistbell.tavern.android.data.local.dao.ApiConfigDao
 import com.mistbell.tavern.android.data.local.dao.CharacterDao
@@ -564,7 +565,11 @@ class FakeTavernDb {
                 @Suppress("UNCHECKED_CAST")
                 val sessionIds = args[1] as List<String>
                 memories.values
-                    .filter { it.ownerId == args[0] && it.sessionId in sessionIds }
+                    .filter {
+                        it.ownerId == args[0] &&
+                            it.sessionId in sessionIds &&
+                            it.status == MemoryStatus.ACTIVE
+                    }
                     .sortedWith(importanceOrder())
                     .take(args[2] as Int)
             },
